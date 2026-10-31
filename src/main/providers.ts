@@ -104,6 +104,8 @@ export interface ModelReply {
    * notice saying so; callers must not retry, escalate or raise the budget.
    */
   refused?: string;
+  /** The classifier's `stop_details.category` when `refused` is set. */
+  refusalCategory?: string;
   /**
    * Provider thinking / reasoning text for this reply. Held in memory so the
    * interface can show it; never written to SQLite and never sent back to a
@@ -481,7 +483,12 @@ export class Clients implements Transport {
       refused ||
       "";
     return {
-      ...(refused ? { refused } : {}),
+      ...(refused
+        ? {
+            refused,
+            ...(details?.category ? { refusalCategory: details.category } : {}),
+          }
+        : {}),
       reasoning:
         [
           ...thinking,

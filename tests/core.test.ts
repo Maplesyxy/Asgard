@@ -549,6 +549,85 @@ test("failed JSON schema escalates once to Claude", async () => {
   assert.equal(s.messages[1].meta?.verified, true);
   store.close();
 });
+test("the quick tier can hand a hard turn to the orchestrator before starting it", async () => {
+  const { store, engine, requests } = fixture([
+    {
+      text: "This needs the orchestrator.",
+      toolCalls: [
+        { id: "e1", name: "escalate", input: { reason: "multi-step design" } },
+      ],
+    },
+    { text: "Deep answer." },
+  ]);
+  const s = await engine.send(
+    req(store.newSession("", false).id, {
+      route: "claude",
+      text: "Design it.",
+    }),
+  );
+  assert.deepEqual(
+    requests.map((r) => `${r.provider}:${r.tier}`),
+    ["claude:quick", "claude:deep"],
+  );
+  // The tool and its note exist only on the quick tier.
+  assert.ok(requests[0].tools?.some((t) => t.name === "escalate"));
+  assert.match(requests[0].system, /You are the quick tier/);
+  assert.ok(!requests[1].tools?.some((t) => t.name === "escalate"));
+  assert.doesNotMatch(requests[1].system, /You are the quick tier/);
+  // The orchestrator starts from the same question, not from the hand-off.
+  assert.equal(requests[1].messages.at(-1)?.content, "Design it.");
+  assert.equal(s.messages[1].content, "Deep answer.");
+  assert.equal(s.messages[1].meta?.escalated, true);
+  assert.equal(s.messages[1].meta?.tier, "deep");
+  store.close();
+});
+test("a reasoning_extraction refusal of an advised turn is retried once without the advisor", async () => {
+  const f = fixture([
+    {
+      text: "Claude declined this request (reasoning_extraction).",
+      refused: "Claude declined this request (reasoning_extraction).",
+      refusalCategory: "reasoning_extraction",
+    },
+    { text: "Updated the note." },
+  ]);
+  f.settings.save(
+    { ...f.settings.get(), singleLoop: true, advisorMesh: true },
+    {},
+  );
+  const s = await f.engine.send(
+    req(f.store.newSession("", false).id, { text: "Update my on-call note." }),
+  );
+  assert.deepEqual(
+    f.requests.map((r) => r.tier),
+    ["worker", "deep"],
+  );
+  assert.ok(f.requests[0].advisor, "first attempt carried the advisor");
+  assert.equal(f.requests[1].advisor, undefined);
+  assert.match(f.requests[0].system, /An advisor is attached/);
+  assert.doesNotMatch(f.requests[1].system, /An advisor is attached/);
+  assert.equal(s.messages[1].content, "Updated the note.");
+  f.store.close();
+});
+test("any other refusal category stays final, advisor or not", async () => {
+  const f = fixture([
+    {
+      text: "Claude declined this request (cyber).",
+      refused: "Claude declined this request (cyber).",
+      refusalCategory: "cyber",
+    },
+    { text: "should never be requested" },
+  ]);
+  f.settings.save(
+    { ...f.settings.get(), singleLoop: true, advisorMesh: true },
+    {},
+  );
+  const s = await f.engine.send(
+    req(f.store.newSession("", false).id, { text: "x" }),
+  );
+  assert.equal(f.requests.length, 1);
+  assert.match(s.messages[1].content, /declined this request \(cyber\)/);
+  f.store.close();
+});
 test("a failed check escalates the quick tier to the orchestrator, never to DeepSeek", async () => {
   const { store, engine, requests } = fixture([
     { text: "no json" },

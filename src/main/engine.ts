@@ -698,6 +698,34 @@ export const RESEARCH_ROUNDS = 12;
 export const ADVISOR_NOTE = `
 
 An advisor is attached as a tool: a stronger model that reads this whole transcript and returns guidance only -- it has no tools and writes nothing the user sees. Call it before substantive work: before committing to an interpretation, a plan or an assumption. Orientation (listing, searching, reading what is there) is not substantive work. Call it again when stuck, when considering a change of approach, and when you believe the task is complete, before you answer. Give its advice serious weight; if the evidence in front of you contradicts it, make one reconcile call before going your own way.`;
+/**
+ * The quick tier's one way up. Offered only on quick-tier Claude turns that
+ * have not already been escalated; the engine intercepts the call before any
+ * tool runs and re-runs the turn on the orchestrator with the same context.
+ * This is the complexity classifier: the cheap model, which has the whole
+ * context in front of it, decides once at the start whether the turn is
+ * worth the expensive one. A separate classifier call would cost a call on
+ * every turn to make the same judgement with less information.
+ */
+export const ESCALATE: ToolDefinition = {
+  name: "escalate",
+  description:
+    "Hand this turn to the stronger, slower, costlier model with this exact context. Call it before doing substantive work, and only when the task needs sustained multi-step reasoning, careful synthesis across many sources or a long document, non-trivial code or system design, or when the user signals that quality matters more than speed or that the stakes are high. Not for lookups, short answers, edits, formatting, memory reads and writes, or anything you can do well in a few steps.",
+  input_schema: {
+    type: "object",
+    properties: {
+      reason: {
+        type: "string",
+        description: "One sentence: why this task needs the stronger model.",
+      },
+    },
+    required: ["reason"],
+    additionalProperties: false,
+  },
+};
+export const QUICK_NOTE = `
+
+You are the quick tier: fast and inexpensive, and right for most turns. The \`escalate\` tool hands this exact context to a stronger model, which answers instead of you. Decide once, at the start, whether this turn needs it -- sustained multi-step reasoning, synthesis across many sources or a long document, non-trivial code or design, or a user who says quality or stakes matter -- and if so call it before any other work. Everything else, do yourself: escalating a lookup, an edit or a short answer wastes the user's money, and escalating after you have done most of the work wastes it twice.`;
 /** Advisor calls one executor turn may make, and the cap on each reply. */
 export const ADVISOR_LIMITS = { maxUses: 8, maxTokens: 2048 };
 /** A page read this turn: what the reviewer and the citation check see. */
@@ -1815,6 +1843,9 @@ export class Engine {
               ? [SEARCH]
               : []),
             ...(canConsult ? [CONSULT] : []),
+            ...(provider === "claude" && tier === "quick" && !escalated
+              ? [ESCALATE]
+              : []),
           ])(
             canDelegate
               ? [
@@ -1892,7 +1923,34 @@ export class Engine {
           logs,
           reasoning: thoughts.join("\n\n---\n\n") || undefined,
           sources,
+          escalate: undefined as string | undefined,
         };
+      // The quick tier asked for the orchestrator. Nothing else in this batch
+      // runs: the stronger model starts from the same context and makes its
+      // own calls.
+      const handoff =
+        provider === "claude" && tier === "quick" && !escalated
+          ? r.toolCalls.find((tc) => tc.name === ESCALATE.name)
+          : undefined;
+      if (handoff) {
+        const why = String(
+          (handoff.input as { reason?: unknown })?.reason ?? "",
+        ).slice(0, 300);
+        this.result(r.logId, "handed off: " + why);
+        return {
+          ...r,
+          text: "",
+          toolCalls: [],
+          totalTokens,
+          totalCost,
+          delegated,
+          convened: [],
+          logs,
+          reasoning: thoughts.join("\n\n---\n\n") || undefined,
+          sources,
+          escalate: why,
+        };
+      }
       const thought = Array.isArray(r.wire?.content)
         ? r.wire.content.some(
             (b: any) => b.type === "text" && String(b.text).trim().length > 2,
@@ -4276,9 +4334,15 @@ export class Engine {
             (trusted || !n.private),
         )
         .sort((a, b) => a.path.localeCompare(b.path));
-      const system =
+      // Built per tier: the quick tier is told how to hand off, and the
+      // advisor note is only true on an advised (worker-tier) request -- a
+      // retry on the deep tier after a refusal must not claim an advisor.
+      const systemFor = (t: Tier) =>
         ASTRO +
-        (this.settings.get().advisorMesh ? ADVISOR_NOTE : "") +
+        (provider === "claude" && t === "quick" ? QUICK_NOTE : "") +
+        (this.settings.get().advisorMesh && t === "worker"
+          ? ADVISOR_NOTE
+          : "") +
         skillsIndex(skills) +
         MEMORY_HEADER +
         stable +
@@ -4287,6 +4351,7 @@ export class Engine {
         (withheldEntries
           ? `\n\n[${withheldEntries} ${withheldEntries === 1 ? "memory entry is" : "memory entries are"} private to this user and have been withheld from you. Answer from what you have; say so if the question needs them.]`
           : "");
+      let system = systemFor(tier);
       const summary = this.store.get(
         "/sessions/" + s.date + "/" + s.id + "/summary",
       );
@@ -4346,6 +4411,81 @@ export class Engine {
         req.meshing,
         !!req.auto,
       );
+      let escalated = false;
+      if (answer.escalate !== undefined) {
+        // Quick tier by default, the orchestrator when the quick tier says
+        // the task deserves it. The cost of the judgement is one quick call.
+        const quick = answer;
+        provider = "claude";
+        tier = this.settings.get().advisorMesh ? "worker" : "deep";
+        system = systemFor(tier);
+        escalated = true;
+        emit?.({
+          sessionId: s.id,
+          type: "stage",
+          stage:
+            "Handed to the orchestrator — " +
+            (quick.escalate || "quick tier asked"),
+          provider,
+        });
+        answer = await this.answer(
+          s,
+          provider,
+          tier,
+          system,
+          structuredClone(messages),
+          "The quick tier judged this task needs the orchestrator: " +
+            (quick.escalate || "no reason given"),
+          true,
+          emit,
+          req.branching,
+          req.meshing,
+          !!req.auto,
+        );
+        answer.totalCost += quick.totalCost;
+        answer.totalTokens += quick.totalTokens;
+      }
+      if (
+        answer.refused &&
+        answer.refusalCategory === "reasoning_extraction" &&
+        tier === "worker" &&
+        this.settings.get().advisorMesh
+      ) {
+        // An advised request can be declined as `reasoning_extraction` on a
+        // task that passes unadvised every time (the memory-update eval task,
+        // 3/3 on the mesh, 36/36 without it). The category names the request
+        // shape, not the content, so the one retry is the documented fallback:
+        // the same turn on the deep model with no advisor attached. Any other
+        // category stays final.
+        const advised = answer;
+        this.result(
+          advised.logId,
+          "refused with advisor attached; retried without",
+        );
+        tier = "deep";
+        system = systemFor(tier);
+        emit?.({
+          sessionId: s.id,
+          type: "stage",
+          stage: "Declined with the advisor attached — retrying without it",
+          provider,
+        });
+        answer = await this.answer(
+          s,
+          provider,
+          tier,
+          system,
+          structuredClone(messages),
+          "Retried on the deep model without the advisor after a reasoning_extraction refusal.",
+          escalated,
+          emit,
+          req.branching,
+          req.meshing,
+          !!req.auto,
+        );
+        answer.totalCost += advised.totalCost;
+        answer.totalTokens += advised.totalTokens;
+      }
       let issues = [
         ...verify(answer.text, req.checks),
         ...this.planIssues(s),
@@ -4356,7 +4496,6 @@ export class Engine {
         answer.logId,
         issues.length ? "failed: " + issues.join("; ") : "deterministic passed",
       );
-      let escalated = false;
       // A refusal is a decision, not a failure of the quick tier: escalating
       // or reviewing it would only put the same question to another model.
       if (answer.refused) this.result(answer.logId, "refused");
