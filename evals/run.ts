@@ -188,11 +188,19 @@ export async function runSuite(
     for (const [path, title, summary, content] of task.memory ?? [])
       store.write({ path, kind: "fact", title, content, summary });
     const before = new Set(store.all().map((n) => n.path));
-    const engine = new Engine(
-      store,
-      settings,
-      live ? new Clients(settings) : dryTransport(),
-    );
+    // Advisor sub-inference is billed into the executor's ledger row and has
+    // no row of its own, so "did the advisor actually get called" is invisible
+    // in the dashboard. Count it at the transport.
+    let advisorCalls = 0;
+    const base = live ? new Clients(settings) : dryTransport();
+    const transport: Transport = {
+      async complete(r) {
+        const out = await base.complete(r);
+        advisorCalls += out.advisor?.calls ?? 0;
+        return out;
+      },
+    };
+    const engine = new Engine(store, settings, transport);
     const session = store.newSession("", false);
     const started = Date.now();
     let answer = "",
@@ -243,6 +251,7 @@ export async function runSuite(
       cost: d.cost,
       latency,
       models: [...new Set(d.recent.map((c) => c.model))],
+      advisorCalls,
       // The answer itself, so a failure in the report can be read rather
       // than re-run. Capped: this is a diagnostic, not a transcript.
       answer: answer.slice(0, 1500),
@@ -359,6 +368,11 @@ async function main() {
           ? `   (${repeat} runs, score sd ${(summary.scoreStd * 100).toFixed(1)} pts)`
           : ""),
     );
+    const advised = rows.reduce((a, r) => a + (r.advisorCalls ?? 0), 0);
+    if (advised)
+      console.log(
+        `   advisor calls: ${advised} over ${rows.filter((r) => r.advisorCalls).length}/${rows.length} tasks`,
+      );
     for (const row of rows)
       if (!row.pass)
         console.log(
