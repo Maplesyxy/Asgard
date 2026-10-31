@@ -19,7 +19,7 @@ await build({
   bundle: true,
   platform: "node",
   format: "cjs",
-  external: ["electron", "better-sqlite3"],
+  external: ["electron", "better-sqlite3", "playwright-core"],
   sourcemap: true,
 });
 await build({

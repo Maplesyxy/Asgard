@@ -21,6 +21,11 @@ const api: API = {
   renameSession: (id, title) => call("renameSession", { id, title }),
   forkSession: (id, upTo) => call("forkSession", { id, upTo }),
   decide: (id, accept) => call("decide", { id, accept }),
+  reportGap: (sessionId, detail) => call("reportGap", { sessionId, detail }),
+  improve: (gapId) => call("improve", gapId),
+  dismissGap: (gapId) => call("dismissGap", gapId),
+  relaunch: () => call("relaunch"),
+  reloadSkills: () => call("reloadSkills"),
   dashboard: () => call("dashboard"),
   testProvider: (provider) => call("testProvider", provider),
   // Electron 32 removed File.path; webUtils is the only way a sandboxed

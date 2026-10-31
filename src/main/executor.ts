@@ -1,0 +1,453 @@
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+/**
+ * Sandboxed command execution.
+ *
+ * This is the only place in Asgard that runs anything outside the process, and
+ * it exists for one reason: a verifier that is another language model has no
+ * ground truth to check against. A compiler error, a failing test and a
+ * non-zero exit code are signals no model wrote.
+ *
+ * Isolation on macOS is a `sandbox-exec` profile. A deny-by-default profile
+ * aborts on modern macOS -- dyld's shared cache and the bootstrap server need
+ * more than a bare profile grants -- so this denies the specific things that
+ * matter and is verified by tests that actually try to break out: reading the
+ * home directory, writing to it, and reaching the network. That is a weaker
+ * guarantee than a container and it is stated plainly rather than implied:
+ * unknown capabilities remain allowed. Docker, when its daemon is running and
+ * an image is configured, is the stronger backend.
+ */
+export const LIMITS = {
+  timeoutMs: 60000,
+  maxTimeoutMs: 600000,
+  outputBytes: 1024 * 1024,
+  maxFiles: 40,
+  maxFileBytes: 2 * 1024 * 1024,
+};
+export interface RunSpec {
+  command: string;
+  /** Files written into the workspace before the command runs. */
+  files?: Record<string, string>;
+  timeoutMs?: number;
+  /**
+   * `isolated` (the default) runs in a throwaway workspace that cannot see the
+   * home directory. `home` runs in `cwd` with the home directory readable and
+   * writable minus SECRETS and NO_PERSIST. Defaulting to the stricter one
+   * means a caller that forgets to pass a scope gets the safe one.
+   */
+  scope?: Scope;
+  /** Allow the network. Honoured in `home` scope only; isolated stays offline. */
+  network?: boolean;
+  /** Colon-separated PATH override; blank or missing means the login shell's. */
+  path?: string;
+  /** Working directory for `home` scope. Must be inside the home directory. */
+  cwd?: string;
+}
+export interface RunResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  truncated: boolean;
+  durationMs: number;
+  workspace: string;
+  backend: "sandbox-exec" | "none";
+}
+/** Paths are interpolated into the profile, so quotes must not escape it. */
+const literal = (path: string) => `"${path.replace(/(["\\])/g, "\\$1")}"`;
+/**
+ * Never readable, whatever the scope. These are the things that turn a mistake
+ * into an account compromise: keys, tokens, browser state, and the message and
+ * mail stores. Grounded in what actually exists on a macOS home directory
+ * rather than guessed, and deliberately denied by read *and* write -- a
+ * credential that cannot be read but can be overwritten is still a problem.
+ */
+export const SECRETS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".npmrc",
+  ".netrc",
+  ".docker/config.json",
+  ".config/gcloud",
+  ".config/op",
+  // Claude Code's own config holds credentials; its transcripts, which live
+  // under .claude/projects, deliberately stay readable.
+  ".claude.json",
+  ".claude/.credentials.json",
+  "Library/Keychains",
+  "Library/Messages",
+  "Library/Cookies",
+  "Library/Mail",
+  "Library/Safari",
+  "Library/Application Support/Google/Chrome",
+  "Library/Application Support/Firefox",
+];
+/**
+ * Readable but never writable: the files that would let one command outlive
+ * the sandbox. A shell rc or a LaunchAgent is how a single bad command becomes
+ * a permanent one, and nothing legitimate needs to edit them from here.
+ */
+export const NO_PERSIST = [
+  ".zshrc",
+  ".zprofile",
+  ".zshenv",
+  ".bashrc",
+  ".bash_profile",
+  ".profile",
+  "Library/LaunchAgents",
+];
+export type Scope = "isolated" | "home";
+export const BASE_PATH =
+  "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
+/** `first` ahead of `base`, duplicates and empty entries dropped. */
+export function mergePath(first: string, base: string) {
+  const seen = new Set<string>();
+  return (first + ":" + base)
+    .split(":")
+    .map((p) => p.trim())
+    .filter((p) => p && !seen.has(p) && seen.add(p))
+    .join(":");
+}
+/**
+ * `isolated` is the original: a throwaway workspace, no reads of the home
+ * directory at all. It is what `experiment` probes run under, because a
+ * measurement should not depend on anything outside what it was given.
+ *
+ * `home` is for working on the user's actual files. Reads and writes are
+ * allowed across the home directory minus the lists above, writes outside it
+ * are refused entirely, and the network stays denied in both -- an isolated
+ * sandbox with a network is just a shell with extra steps, and the whole point
+ * of denying it is that a command cannot post what it has read anywhere.
+ *
+ * Rule order matters: sandbox profiles take the *last* matching rule, so the
+ * denylists come after the home-wide allow. Verified by tests that run real
+ * commands rather than by reading the profile.
+ */
+/**
+ * The profile the PATH probe runs under. The probe has to read the user's
+ * login files -- that is the whole point of it -- so this cannot stop their
+ * code from running. It narrows what that code can reach: no network, no
+ * writes anywhere, and none of the secret paths. Reads of the rest of the
+ * home directory stay allowed, because a login file that cannot read its own
+ * configuration is a login file that reports the wrong PATH.
+ *
+ * The three devices are allowed because login files redirect to /dev/null
+ * constantly. Denying every write was measured against this machine's own
+ * profile: nvm and Homebrew both failed partway through and the PATH came
+ * back missing node, brew and conda -- the exact entries the probe exists to
+ * find. A guarantee that silently breaks the feature it guards is worse than
+ * the narrower one.
+ */
+export function probeProfile(home: string) {
+  const under = (rel: string[]) =>
+    rel.map((r) => `(subpath ${literal(home + "/" + r)})`).join(" ");
+  return [
+    "(version 1)",
+    "(allow default)",
+    "(deny network*)",
+    "(deny file-write*)",
+    '(allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))',
+    `(deny file-read* ${under(SECRETS)})`,
+  ].join("\n");
+}
+export function profile(
+  workspace: string,
+  home: string,
+  scope: Scope = "isolated",
+  network = false,
+) {
+  const under = (rel: string[]) =>
+    rel.map((r) => `(subpath ${literal(home + "/" + r)})`).join(" ");
+  if (scope === "isolated")
+    return [
+      "(version 1)",
+      "(allow default)",
+      "(deny network*)",
+      "(deny file-write*)",
+      `(allow file-write* (subpath ${literal(workspace)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))`,
+      `(deny file-read* (subpath ${literal(home)}))`,
+      `(allow file-read* (subpath ${literal(workspace)}))`,
+    ].join("\n");
+  return [
+    "(version 1)",
+    "(allow default)",
+    // The network is a setting in home scope -- a login, a package install
+    // or a pull is most of what a terminal is for -- and never in isolated.
+    ...(network ? [] : ["(deny network*)"]),
+    "(deny file-write*)",
+    `(allow file-write* (subpath ${literal(home)}) (subpath ${literal(workspace)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))`,
+    `(deny file-read* file-write* ${under(SECRETS)})`,
+    `(deny file-write* ${under(NO_PERSIST)})`,
+  ].join("\n");
+}
+export class Executor {
+  constructor(
+    private readonly limits = LIMITS,
+    private readonly home = realpathSync(homedir()),
+  ) {}
+  available() {
+    return process.platform === "darwin";
+  }
+  private loginPathCache?: string;
+  /**
+   * The PATH a terminal would have: the login shell's, read once, merged with
+   * the system directories so a broken rc file cannot lose `ls`. Reading it
+   * means running the user's login files, which is what picks up conda, nvm
+   * and cargo -- and is also arbitrary code execution, so where it runs
+   * matters.
+   *
+   * It used to run as `$SHELL -lic` directly, outside any profile. Two faults
+   * in one line: `-i` makes it an *interactive* login shell, so `.zshrc` was
+   * sourced as well as the login files, and running outside `sandbox-exec`
+   * meant all of it executed with the home directory writable and the network
+   * open -- before the isolated command it was preparing for had started. The
+   * isolated-scope guarantee did not cover its own setup step.
+   *
+   * Now: `-l` without `-i`, and the probe runs under `probeProfile`, which
+   * denies the network, denies every write and denies the secret paths. That
+   * narrows what login files can do rather than claiming they are harmless.
+   * Setting `commandPath` in Settings skips the probe altogether, which is
+   * the way to avoid running them at all.
+   */
+  loginPath() {
+    if (this.loginPathCache !== undefined) return this.loginPathCache;
+    let found = "";
+    if (this.available()) {
+      const dir = mkdtempSync(join(realpathSync(tmpdir()), "asgard-path-"));
+      const sb = join(dir, "probe.sb");
+      try {
+        writeFileSync(sb, probeProfile(this.home), "utf8");
+        found = execFileSync(
+          "/usr/bin/sandbox-exec",
+          [
+            "-f",
+            sb,
+            process.env.SHELL?.startsWith("/") ? process.env.SHELL : "/bin/zsh",
+            "-lc",
+            'printf %s "$PATH"',
+          ],
+          {
+            encoding: "utf8",
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "ignore"],
+            env: { HOME: this.home, TERM: "dumb", PATH: BASE_PATH },
+          },
+        );
+      } catch {
+        found = "";
+      } finally {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* the temp dir outlives us at worst */
+        }
+      }
+    }
+    this.loginPathCache = mergePath(found, BASE_PATH);
+    return this.loginPathCache;
+  }
+  /**
+   * Kill every command still running. `engine.cancel()` aborted the provider
+   * request and left the sandbox children alone, so pressing stop during a
+   * long command meant it kept going -- with the user's files writable --
+   * until its own timeout. Kills the group, because a shell that spawned
+   * children leaves orphans.
+   */
+  killAll() {
+    for (const child of this.live) {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+    this.live.clear();
+  }
+  private live = new Set<ChildProcess>();
+  searchPath(override?: string) {
+    return override?.trim() ? mergePath(override, BASE_PATH) : this.loginPath();
+  }
+  /** A disposable workspace outside the home directory the profile denies. */
+  workspace() {
+    return realpathSync(
+      mkdtempSync(join(realpathSync(tmpdir()), "asgard-run-")),
+    );
+  }
+  async run(spec: RunSpec, workspace = this.workspace()): Promise<RunResult> {
+    const started = Date.now();
+    const scope = spec.scope ?? "isolated";
+    // Resolved and re-checked here rather than trusted from the caller: the
+    // profile grants the whole home directory under this scope, so a cwd
+    // outside it would run with write access to a tree never granted.
+    let cwd = workspace;
+    if (scope === "home") {
+      if (!spec.cwd)
+        throw new Error(
+          "A working directory is required to run in home scope.",
+        );
+      cwd = realpathSync(spec.cwd);
+      if (cwd !== this.home && !cwd.startsWith(this.home + "/"))
+        throw new Error(
+          `The working directory must be inside ${this.home}; ${cwd} is not.`,
+        );
+    }
+    const base: Omit<RunResult, "exitCode" | "stdout" | "stderr"> = {
+      timedOut: false,
+      truncated: false,
+      durationMs: 0,
+      workspace,
+      backend: "sandbox-exec",
+    };
+    if (!this.available())
+      return {
+        ...base,
+        backend: "none",
+        exitCode: null,
+        stdout: "",
+        stderr: "Sandboxed execution is only available on macOS in this build.",
+      };
+    for (const [name, content] of Object.entries(spec.files ?? {}).slice(
+      0,
+      this.limits.maxFiles,
+    )) {
+      // Written relative to the workspace, and never outside it.
+      const target = resolve(workspace, name);
+      if (!target.startsWith(workspace + "/"))
+        throw new Error(`Refusing to write outside the workspace: ${name}`);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, String(content).slice(0, this.limits.maxFileBytes));
+    }
+    // The profile always lives in the throwaway workspace, never in the
+    // user's working directory: running a command should not litter their
+    // project with artefacts of the harness.
+    const profilePath = join(workspace, ".asgard-profile.sb");
+    writeFileSync(
+      profilePath,
+      profile(workspace, this.home, scope, scope === "home" && !!spec.network),
+    );
+    const timeout = Math.min(
+      this.limits.maxTimeoutMs,
+      Math.max(1000, spec.timeoutMs ?? this.limits.timeoutMs),
+    );
+    return await new Promise<RunResult>((done) => {
+      const child = spawn(
+        "/usr/bin/sandbox-exec",
+        ["-f", profilePath, "/bin/sh", "-c", spec.command],
+        {
+          cwd,
+          detached: true,
+          // Scrubbed deliberately: the parent process holds provider API keys
+          // in its environment and none of them belong in a sandbox. HOME is
+          // the real one under home scope, because tools that cannot find
+          // their own configuration behave nothing like they do in a terminal
+          // -- but TMPDIR stays in the throwaway workspace either way.
+          env: {
+            PATH: this.searchPath(spec.path),
+            HOME: scope === "home" ? this.home : workspace,
+            TMPDIR: workspace,
+            LANG: "en_US.UTF-8",
+            TERM: "dumb",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      this.live.add(child);
+      let stdout = "",
+        stderr = "",
+        truncated = false,
+        timedOut = false;
+      const collect = (into: "out" | "err") => (chunk: Buffer) => {
+        const room = this.limits.outputBytes - stdout.length - stderr.length;
+        if (room <= 0) {
+          truncated = true;
+          return;
+        }
+        const text = chunk.toString("utf8").slice(0, room);
+        if (text.length < chunk.length) truncated = true;
+        if (into === "out") stdout += text;
+        else stderr += text;
+      };
+      child.stdout.on("data", collect("out"));
+      child.stderr.on("data", collect("err"));
+      const timer = setTimeout(() => {
+        timedOut = true;
+        // Kill the group: a shell that spawned children leaves orphans.
+        try {
+          process.kill(-child.pid!, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
+      }, timeout);
+      const finish = (exitCode: number | null) => {
+        clearTimeout(timer);
+        this.live.delete(child);
+        done({
+          ...base,
+          exitCode,
+          stdout,
+          stderr,
+          truncated,
+          timedOut,
+          durationMs: Date.now() - started,
+        });
+      };
+      child.on("error", (e) => {
+        stderr += String(e);
+        finish(null);
+      });
+      child.on("close", finish);
+    });
+  }
+  /** Where a Node runtime outside the home directory lives, if one does. */
+  node(): string | null {
+    for (const p of ["/opt/homebrew/bin/node", "/usr/local/bin/node"])
+      if (existsSync(p)) return p;
+    return null;
+  }
+  /**
+   * Spawn one command under the same profile `run` uses, but keep the pipes:
+   * stdin to write to, stdout and stderr to read, and an extra fd 3 the child
+   * may write to. The caller owns the process and its timeout. Used by the
+   * script tool, whose child talks back over fd 3 to ask for tool calls.
+   */
+  spawnInteractive(workspace: string, command: string) {
+    if (!this.available()) return null;
+    const profilePath = join(workspace, ".asgard-profile.sb");
+    writeFileSync(profilePath, profile(workspace, this.home));
+    return spawn(
+      "/usr/bin/sandbox-exec",
+      ["-f", profilePath, "/bin/sh", "-c", command],
+      {
+        cwd: workspace,
+        detached: true,
+        env: {
+          PATH: BASE_PATH,
+          HOME: workspace,
+          TMPDIR: workspace,
+          LANG: "en_US.UTF-8",
+          TERM: "dumb",
+        },
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
+      },
+    );
+  }
+  /** Workspaces are disposable; nothing in one is expected to survive. */
+  discard(workspace: string) {
+    if (workspace.includes("asgard-run-"))
+      rmSync(workspace, { recursive: true, force: true });
+  }
+}

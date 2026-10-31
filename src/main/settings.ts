@@ -1,19 +1,29 @@
 import {
+  ADDED_ROLES,
   CREDENTIAL,
+  DEFAULT_ROLES,
   DEFAULT_SETTINGS,
   KeyPresence,
   RETIRED_ANTHROPIC_MODELS,
   RETIRED_DEFAULTS,
+  Role,
   Settings,
   SettingsSchema,
 } from "../shared/types";
 import { Store } from "./store";
-export type Credential = (typeof CREDENTIAL)[keyof typeof CREDENTIAL];
+/**
+ * Credential slots. Mostly one per model provider, plus `brave`, which is a
+ * search key rather than a model and has no provider, tier or role behind it.
+ */
+export type Credential =
+  (typeof CREDENTIAL)[keyof typeof CREDENTIAL] | "brave" | "browserbase";
 export const CREDENTIALS = [
   "anthropic",
   "openai",
   "deepseek",
   "gemini",
+  "brave",
+  "browserbase",
 ] as const satisfies readonly Credential[];
 export interface SecureStorage {
   isEncryptionAvailable(): boolean;
@@ -47,6 +57,19 @@ export class SettingsStore {
         (merged as Record<string, unknown>)[key] = structuredClone(
           DEFAULT_SETTINGS[key],
         );
+    // Execution shipped off until the home scope became the default, and the
+    // migration that moved it forward was wrong. The reasoning was that a
+    // config with no `executionScope` key predates the user being able to
+    // choose, so its stored `false` must be the old default rather than a
+    // decision. But in that build `false` was *both* the shipped default and
+    // the only thing an opt-out could look like, so the two are
+    // indistinguishable -- and the migration resolved the ambiguity by
+    // turning code execution on, on the user's machine, without asking.
+    //
+    // A migration may fill in a key that was never written. It may not
+    // reverse a stored value. Execution now moves forward only when the key
+    // itself is absent, which is what "never configured" actually looks like.
+    if (!("execution" in stored)) merged.execution = DEFAULT_SETTINGS.execution;
     if (
       typeof merged.anthropicModel === "string" &&
       RETIRED_ANTHROPIC_MODELS.includes(merged.anthropicModel)
@@ -63,6 +86,17 @@ export class SettingsStore {
           DEFAULT_SETTINGS[key],
         );
     }
+    // Roles shipped after this config was written are appended so the
+    // delegate tool can offer them; the user's own roles are untouched.
+    const roles = Array.isArray(merged.roles) ? (merged.roles as Role[]) : [];
+    for (const role of DEFAULT_ROLES)
+      if (
+        roles.length < 12 &&
+        ADDED_ROLES.includes(role.id) &&
+        !roles.some((r) => r.id === role.id)
+      )
+        roles.push(structuredClone(role));
+    merged.roles = roles;
     return SettingsSchema.parse(merged);
   }
   has(provider: Credential) {
@@ -76,6 +110,8 @@ export class SettingsStore {
       openai: this.has("openai"),
       deepseek: this.has("deepseek"),
       gemini: this.has("gemini"),
+      brave: this.has("brave"),
+      browserbase: this.has("browserbase"),
     };
   }
   view() {

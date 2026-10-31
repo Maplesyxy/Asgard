@@ -2,6 +2,7 @@ import { z } from "zod";
 export const Kind = z.enum([
   "folder",
   "rule",
+  "skill",
   "fact",
   "decision",
   "plan",
@@ -58,8 +59,9 @@ export type NodeSummary = Omit<TreeNode, "content">;
  *
  * `tools` is deny-first: `none` is a pure text worker, `read` adds the
  * read-only memory tools. A role can never hold a capability the orchestrator
- * does not already have, and a role whose provider is not PRIVATE_SAFE is
- * unavailable in a private chat.
+ * does not already have; a role whose provider is not PRIVATE_SAFE is
+ * unavailable in a chat the user locked, and in any chat is refused private
+ * memory and given WITHHELD in place of sealed replies.
  */
 export const RoleSchema = z
   .object({
@@ -73,7 +75,12 @@ export const RoleSchema = z
     model: z.string().trim().max(150),
     effort: z.enum(["low", "medium", "high", "max"]),
     context: z.enum(["isolated", "brief"]),
-    tools: z.enum(["none", "read"]),
+    /**
+     * `none` is a pure text worker, `read` adds the read-only memory tools,
+     * `research` adds web search and page fetching on top: the role works a
+     * facet of a question itself and returns claims with sources.
+     */
+    tools: z.enum(["none", "read", "research"]),
     maxTokens: z.number().int().min(256).max(32000),
     /** Takes part in a council round when the orchestrator calls one. */
     council: z.boolean(),
@@ -84,6 +91,13 @@ export type Role = z.infer<typeof RoleSchema>;
  * Claude roles get 8192 output tokens: the worker tier is a thinking model
  * now, and adaptive thinking is drawn from the same budget as the answer.
  */
+/**
+ * Roles added after the first release. A stored config carries its own role
+ * list, so these are appended on read when missing; a role the user deleted
+ * is not resurrected because only ids listed here are ever backfilled, and
+ * deleting one of these removes it again only until the next read.
+ */
+export const ADDED_ROLES = ["researcher"];
 export const DEFAULT_ROLES: Role[] = [
   {
     id: "worker",
@@ -95,6 +109,19 @@ export const DEFAULT_ROLES: Role[] = [
     effort: "medium",
     context: "isolated",
     tools: "none",
+    maxTokens: 8192,
+    council: false,
+  },
+  {
+    id: "researcher",
+    name: "Researcher",
+    purpose:
+      "Works one facet of a question on the web: searches, opens the pages that matter, and returns claims each with a source URL and a verbatim quote.",
+    provider: "claude",
+    model: "",
+    effort: "medium",
+    context: "isolated",
+    tools: "research",
     maxTokens: 8192,
     council: false,
   },
@@ -209,14 +236,112 @@ export const SettingsSchema = z
     retrievalLimit: z.number().int().min(1).max(30),
     thinking: z.boolean(),
     effort: z.enum(["low", "medium", "high", "max"]),
+    /**
+     * What one turn may spend before asking. 0 removes the ceiling. Asking
+     * again at each further multiple, so a long turn cannot drift past it.
+     */
+    spendPerTurn: z.number().min(0).max(1000),
+    /** What all turns may spend in a day before asking. 0 removes it. */
+    spendPerDay: z.number().min(0).max(10000),
+    /**
+     * Sandboxed command execution. Off by default: it is the one capability
+     * that runs code on this machine, and it should be a decision.
+     */
+    execution: z.boolean(),
+    /**
+     * Where commands run, and how far they can reach.
+     *
+     * Empty is the default and the strict one: commands run in a throwaway
+     * directory that cannot read the home directory at all, which is right
+     * for verifying a claim and useless for doing work. Set to a path inside
+     * the home directory and commands run *there*, with the home directory
+     * readable and writable except for the secrets and persistence paths the
+     * executor denies outright. That is the difference between a sandbox that
+     * checks an exit code and one that can edit the user's files, so it is a
+     * path they type, never a default and never something a model can set.
+     */
+    workspaceDir: z.string().max(400),
+    /**
+     * Where commands run. `home` (the default) runs them in `workspaceDir`,
+     * or the home directory when that is blank, with the user's files
+     * readable and writable and secrets denied by the sandbox; `isolated`
+     * runs them in a throwaway directory that cannot see the home folder.
+     */
+    executionScope: z.enum(["isolated", "home"]),
+    /**
+     * Whether commands in the home scope may use the network. On, so that
+     * package managers, logins and pulls work the way they do in a terminal;
+     * the isolated scope stays offline whatever this says. The trust prompt
+     * at the start of a conversation names it.
+     */
+    commandNetwork: z.boolean(),
+    /**
+     * Directories searched for commands, colon-separated. Blank means the
+     * login shell's PATH, read once per app run, so the tools a terminal can
+     * find are the tools a command here can find.
+     */
+    commandPath: z.string().trim().max(2000),
+    /**
+     * Command prefixes that may run without asking, once the user has added
+     * them. Everything else prompts. An allowlist rather than a denylist
+     * because the set of dangerous commands is unbounded and the set of
+     * boring ones is small and personal.
+     */
+    allowedCommands: z.array(z.string().trim().min(1).max(120)).max(60),
+    /** Reading public web pages. Off by default; never allowed in a private chat. */
+    webAccess: z.boolean(),
+    /**
+     * How pages are read: plain HTTP from this machine, or through
+     * Browserbase (its proxy-network Fetch API first, a rendered browser
+     * session when a page is blocked or empty without JavaScript).
+     */
+    pageFetcher: z.enum(["direct", "browserbase"]),
+    /** Browserbase project id; optional, inferred from the API key when blank. */
+    browserbaseProject: z.string().trim().max(100),
+    /** Tool results kept verbatim in a turn; older ones keep only a pointer. */
+    keepToolResults: z.number().int().min(1).max(20),
     /** Sub-tasks one deep-research turn may delegate. 0 disables delegation. */
     delegationLimit: z.number().int().min(0).max(12),
     /** Named subagents the orchestrator may delegate to. */
-    roles: z.array(RoleSchema).max(8),
+    roles: z.array(RoleSchema).max(12),
+    /** Most automatic follow-up turns one auto-loop request may take. */
+    loopLimit: z.number().int().min(1).max(10),
+    /** USD ceiling for one auto-loop request. 0 removes the ceiling. */
+    loopBudget: z.number().min(0).max(100),
     /** Exchange rounds in a council: 1 is independent views only. */
     councilRounds: z.number().int().min(1).max(3),
     /** How many participants a council seats. Seats go to distinct vendors first. */
     councilSeats: z.number().int().min(2).max(5),
+    /**
+     * Self-improvement. `off`: gaps are logged only. `propose`: a coding
+     * agent works each new gap in an isolated git worktree and the diff is
+     * shown as a proposal for approval. `auto`: a proposal whose tests pass
+     * is applied without asking (still logged and reversible with git).
+     */
+    /**
+     * One loop: one model and one context carry a conversation from plan to
+     * answer. Ordinary turns go to the deep tier instead of the quick one, so
+     * the model never changes mid-session (caches are per model), the tool
+     * list stays stable, and a failed check is revised in the same context
+     * rather than re-run on a different model.
+     */
+    singleLoop: z.boolean(),
+    /**
+     * Mesh the tiers inside one request: the worker model (Opus) runs the
+     * tool loop as executor and the deep model (Fable) is attached as
+     * Anthropic's advisor tool, reading the whole transcript and returning
+     * guidance when the executor asks. Off until it has been exercised live.
+     */
+    advisorMesh: z.boolean(),
+    /** Tool rounds one turn may take before it must answer. */
+    toolRounds: z.number().int().min(1).max(60),
+    /** Spend ceiling for one turn in dollars; 0 is no ceiling. */
+    turnBudget: z.number().min(0).max(100),
+    selfImprove: z.enum(["off", "propose", "auto"]),
+    /** Asgard's own source checkout. Empty means the running app's path. */
+    repoPath: z.string().max(500),
+    /** Improvement runs allowed per day. 0 disables runs (gaps still log). */
+    improveRunsPerDay: z.number().int().min(0).max(20),
     anthropicPrice: Price,
     anthropicQuickPrice: Price,
     anthropicWorkerPrice: Price,
@@ -249,16 +374,47 @@ export const DEFAULT_SETTINGS: Settings = {
   // Adaptive thinking draws from the same output budget as the answer, so a
   // small ceiling makes Claude spend everything on reasoning and return no
   // text at all. Streaming means a large ceiling costs nothing up front.
-  hardMaxTokens: 32000,
+  // Output volume *is* latency: generation measured 68.5 tokens/second over
+  // this project's own call history (r=0.998 against wall-clock), so a 32000
+  // ceiling is a potential eight-minute turn. 12000 holds the common case
+  // near three minutes, and the budget retry in Engine.answer still rescues
+  // the rare reply that genuinely needs more room.
+  hardMaxTokens: 12000,
   compactionThreshold: 40000,
   toolOutputTokens: 2000,
   retrievalLimit: 8,
   thinking: true,
   effort: "medium",
+  spendPerTurn: 0.5,
+  spendPerDay: 5,
+  execution: true,
+  workspaceDir: "",
+  executionScope: "home",
+  commandNetwork: true,
+  commandPath: "",
+  allowedCommands: [],
+  webAccess: false,
+  pageFetcher: "direct",
+  browserbaseProject: "",
+  keepToolResults: 4,
   delegationLimit: 6,
   roles: DEFAULT_ROLES,
+  loopLimit: 4,
+  loopBudget: 1,
   councilRounds: 2,
   councilSeats: 3,
+  // Off: ordinary turns run on the quick tier. Measured 2026-10-30/31 over
+  // 23 tasks x 3 runs: the deep tier matched the quick tier on every task at
+  // 7x the cost and 2.5x the latency. Deep research and high stakes still
+  // route to the deep tier when the user asks for them; this only decides
+  // where an unmarked turn goes.
+  singleLoop: false,
+  advisorMesh: false,
+  toolRounds: 24,
+  turnBudget: 0,
+  selfImprove: "propose",
+  repoPath: "",
+  improveRunsPerDay: 3,
   // Published per-million rates: Fable 5.1, Sonnet 5 and Opus 5. Cache writes
   // are 1.25x input; cache reads are a tenth of input, except Fable 5.1 where
   // they are $0.25 (a fortieth).
@@ -269,7 +425,13 @@ export const DEFAULT_SETTINGS: Settings = {
   deepseekPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
   geminiPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
 };
-/** Model ids that pre-date `claude-opus-5` in this app's own defaults. */
+/**
+ * Orchestrator ids this app shipped as a default and later replaced. Opus 5.5
+ * is a current model, not a retired one: a stored value is moved to Fable 5.1
+ * only because it was once this app's default, so a user who types it back in
+ * after the migration keeps it (the migration runs on the stored config, and
+ * Settings writes what the user chose).
+ */
 export const RETIRED_ANTHROPIC_MODELS = ["claude-opus-5-5"];
 /**
  * Values this app shipped as defaults and has since replaced. A stored config
@@ -277,7 +439,10 @@ export const RETIRED_ANTHROPIC_MODELS = ["claude-opus-5-5"];
  * so it is migrated on read; anything else the user set is left alone.
  */
 export const RETIRED_DEFAULTS: Partial<Record<keyof Settings, unknown[]>> = {
-  hardMaxTokens: [8192],
+  // 8192 let reasoning exhaust the budget before any text; 32000 replaced it
+  // and turned that into eight-minute turns. Both were defaults this app
+  // shipped, so both move forward.
+  hardMaxTokens: [8192, 32000],
   easyMaxTokens: [2048],
   effort: ["high"],
   // Opus 5 used to orchestrate. A config still holding it is carrying the old
@@ -335,8 +500,49 @@ export const CREDENTIAL: Record<
   deepseek: "deepseek",
   gemini: "gemini",
 };
-/** Providers that may receive text from a session marked private. */
+/**
+ * Providers that may receive private memory, or any reply derived from it.
+ *
+ * This is the privacy boundary, and it sits at the provider rather than at the
+ * conversation. A turn served by a provider outside this list gets private
+ * context entries stripped from its system prompt, sealed replies replaced by
+ * WITHHELD in its history, and private paths refused by the memory tools --
+ * so an ordinary chat can touch a private note and still convene a
+ * cross-vendor council, with the note going only to Claude.
+ */
 export const PRIVATE_SAFE: Provider[] = ["claude"];
+/**
+ * Whether a recipient may receive private memory. The provider label is not
+ * enough on its own: `anthropicBaseUrl` is user-configurable, so a config
+ * pointed at a proxy or an Anthropic-compatible third party still calls
+ * itself "claude" while the bytes leave for somebody else. A recipient is
+ * trusted only when the label is in PRIVATE_SAFE *and* the address it
+ * resolves to is Anthropic's own. An unparseable or plaintext URL is
+ * untrusted, because the alternative is trusting a value nobody could read.
+ */
+export function privateSafeRecipient(
+  provider: Provider,
+  anthropicBaseUrl: string,
+) {
+  if (!PRIVATE_SAFE.includes(provider)) return false;
+  if (provider !== "claude") return true;
+  try {
+    const u = new URL(anthropicBaseUrl);
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    return host === "api.anthropic.com" || host.endsWith(".anthropic.com");
+  } catch {
+    return false;
+  }
+}
+/**
+ * Stands in for a reply that drew on private memory, for providers that may
+ * not receive it. It says that something was removed rather than leaving a
+ * gap: a model given a transcript with holes in it will invent what was
+ * there, and one told a turn was withheld will ask or work around it.
+ */
+export const WITHHELD =
+  "[An earlier reply in this conversation drew on the user's private memory and has been withheld from you. Do not guess what it said; ask if you need it.]";
 /**
  * Providers auto routing is allowed to pick. ChatGPT and DeepSeek are reachable
  * only when the user explicitly selects them in the composer.
@@ -372,9 +578,21 @@ export const SendSchema = z.object({
   route: z.enum(["auto", "claude", "chatgpt", "gemini", "deepseek"]),
   /**
    * Deep research: the orchestrator model answers and may delegate sub-tasks
-   * to the worker tier. Off, an ordinary turn runs on the quick tier alone.
+   * to subagents. Off, an ordinary turn runs on the quick tier alone.
    */
   deepResearch: z.boolean().default(false),
+  /** Branching: compare approaches and run pre-registered experiments. */
+  branching: z.boolean().default(false),
+  /** Meshing: convene a council so the models argue it out with each other. */
+  meshing: z.boolean().default(false),
+  /**
+   * Keep going without being asked: after each answer an independent reviewer
+   * decides whether the request is actually met, and the unmet parts become
+   * the next turn, until it is satisfied or a limit stops it.
+   */
+  autoLoop: z.boolean().default(false),
+  /** Set by the loop itself on the turns it generates; never by the user. */
+  auto: z.boolean().default(false),
   highStakes: z.boolean(),
   checks: Checks,
   attachmentIds: z.array(z.string().uuid()).max(40).default([]),
@@ -389,9 +607,33 @@ export type SendInput = z.input<typeof SendSchema>;
  */
 export type StreamEvent =
   | { sessionId: string; type: "text" | "thinking"; text: string }
+  | {
+      sessionId: string;
+      type: "improve";
+      gapId: string;
+      stage:
+        | "started"
+        | "progress"
+        | "proposed"
+        | "applied"
+        | "rebuilt"
+        | "failed"
+        // The user was asked before an unattended run and said no. Not a
+        // failure: the gap stays open and can be run by hand.
+        | "declined";
+      text: string;
+    }
   | { sessionId: string; type: "stage"; stage: string; provider?: Provider }
   | { sessionId: string; type: "tool"; name: string }
   | { sessionId: string; type: "delegated"; task: string; done: boolean }
+  | {
+      sessionId: string;
+      type: "loop";
+      iteration: number;
+      limit: number;
+      satisfactory: boolean;
+      reason: string;
+    }
   | {
       sessionId: string;
       type: "council";
@@ -410,6 +652,15 @@ export interface Message {
    * never persisted and never replayed back to a provider.
    */
   reasoning?: string;
+  /** True when the auto-loop wrote this turn rather than the user. */
+  auto?: boolean;
+  /**
+   * This reply was produced with private memory in context, so its text may
+   * carry private material. It is withheld from any request to a provider
+   * outside PRIVATE_SAFE and replaced by WITHHELD, which keeps the guarantee
+   * without locking the conversation. Set by the engine, never by the user.
+   */
+  sealed?: boolean;
   attachments?: Attachment[];
   meta?: {
     model: string;
@@ -432,6 +683,13 @@ export interface Session {
   date: string;
   title: string;
   project: string;
+  /**
+   * Set by the user, and only by the user: this whole conversation stays on
+   * Claude. Nothing in the engine turns it on, which is the point -- the
+   * privacy boundary is enforced per provider (see WITHHELD and
+   * `Message.sealed`), so touching a private note no longer has to lock the
+   * conversation to keep the guarantee. It is a two-way switch.
+   */
   private: boolean;
   ended: boolean;
   messages: Message[];
@@ -441,6 +699,8 @@ export interface Session {
 export interface ContextEntry {
   path: string;
   mode: "full" | "summary";
+  /** Rules and pinned nodes: always full, rendered in the stable block. */
+  stable?: boolean;
   tokens: number;
   private: boolean;
   content: string;
@@ -450,6 +710,40 @@ export interface Proposal {
   action: string;
   payload: string;
   created_at: string;
+}
+/**
+ * Something Asgard could not do, or did badly. Recorded from four places: the
+ * model's own `report_gap` tool, an attachment that had to be skipped, an
+ * auto-loop that ended unsatisfied, and the user flagging a reply. The
+ * improver turns open gaps into proposals.
+ */
+export type GapKind =
+  "model_reported" | "attachment" | "unsatisfied" | "user_reported";
+export type GapStatus =
+  "open" | "working" | "proposed" | "applied" | "failed" | "dismissed";
+export interface Gap {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  session: string | null;
+  kind: GapKind;
+  title: string;
+  detail: string;
+  fingerprint: string;
+  count: number;
+  status: GapStatus;
+  branch: string | null;
+  worktree: string | null;
+  /** The improver's own account of what it changed. */
+  summary: string;
+  /** Unified diff of the proposed change, for review. */
+  diff: string;
+  /** Result of the independent typecheck + test run on the change. */
+  tests: string;
+  /** Tail of the coding agent's output. */
+  log: string;
+  proposal_id: string | null;
+  run_at: string | null;
 }
 export interface CallRecord {
   id?: string;
@@ -485,9 +779,33 @@ export interface State {
   nodes: NodeSummary[];
   sessions: Session[];
   proposals: Proposal[];
+  gaps: Gap[];
+}
+/**
+ * Something the harness will not do without being told to. Every field is
+ * there to answer a question the user would otherwise have to ask: what is
+ * this for, how will it be done, and what happens if I say no.
+ */
+export interface ConsentRequest {
+  kind:
+    | "trust-folder"
+    | "run-after-web"
+    | "run-command"
+    | "improve-run"
+    | "spend-turn"
+    | "spend-day";
+  /** What is being asked for, in a few words. */
+  title: string;
+  /** How it will go about it, concretely. */
+  detail: string;
+  /** What happens if this is refused. */
+  ifDeclined: string;
+  /** Money already spent, where the request is about cost. */
+  spent?: number;
+  limit?: number;
 }
 export type KeyPresence = Record<
-  "anthropic" | "openai" | "deepseek" | "gemini",
+  "anthropic" | "openai" | "deepseek" | "gemini" | "brave" | "browserbase",
   boolean
 >;
 export interface API {
@@ -507,7 +825,8 @@ export interface API {
     keys: Partial<Record<keyof KeyPresence, string>>,
   ): Promise<void>;
   newSession(project: string, isPrivate: boolean): Promise<Session>;
-  setPrivate(id: string, value: boolean): Promise<void>;
+  /** Locks or unlocks a chat to Claude. Works in both directions. */
+  setPrivate(id: string, value: boolean): Promise<{ private: boolean }>;
   send(req: SendInput): Promise<Session>;
   /** Abort the request in flight. Resolves whether or not one was running. */
   cancel(): Promise<void>;
@@ -517,6 +836,15 @@ export interface API {
   /** Branch a chat at a message index; returns the new session. */
   forkSession(id: string, upTo: number): Promise<Session>;
   decide(id: string, accept: boolean): Promise<void>;
+  /** The user says a reply did not work; logged as a gap for the improver. */
+  reportGap(sessionId: string | null, detail: string): Promise<void>;
+  /** Start an improvement run for an open gap now. Progress streams back. */
+  improve(gapId: string): Promise<void>;
+  dismissGap(gapId: string): Promise<void>;
+  /** Restart the app to pick up an applied improvement (dev builds). */
+  relaunch(): Promise<void>;
+  /** Re-import skill files from the data directory; returns paths written. */
+  reloadSkills(): Promise<string[]>;
   dashboard(): Promise<Dashboard>;
   testProvider(
     provider: Provider,

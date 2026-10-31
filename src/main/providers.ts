@@ -8,6 +8,14 @@ import {
   Tier,
 } from "../shared/types";
 import { SettingsStore } from "./settings";
+/**
+ * Three attempts, five minutes each. A deep answer legitimately runs past
+ * three minutes -- one in this project's own history took 183s and succeeded
+ * -- so the ceiling cannot be tight, but ten minutes per attempt meant a hung
+ * request burned the turn before anything could retry it.
+ */
+export const RETRIES = 2;
+export const ATTEMPT_TIMEOUT = 300000;
 export interface ToolDefinition {
   name: string;
   description: string;
@@ -34,6 +42,8 @@ export interface WireMessage {
   role: string;
   content: any;
   media?: MediaPart[];
+  /** Set once this message's tool results have been reduced to a pointer. */
+  cleared?: boolean;
   /**
    * Put a cache breakpoint at the end of this message. It belongs on the last
    * block that stays byte-identical across requests -- the end of the settled
@@ -51,6 +61,23 @@ export interface ModelRequest {
   model?: string;
   /** Reasoning effort for this one call, overriding the setting. */
   effort?: Settings["effort"];
+  /** `none` forbids tool use for this call while the tool list stays declared. */
+  toolChoice?: { type: "none" };
+  /**
+   * Attach Anthropic's advisor tool: a stronger model the executor may
+   * consult mid-request. Server-side; the advisor reads the full transcript
+   * and returns guidance only. Billed at the advisor model's rates.
+   */
+  advisor?: { model: string; maxUses?: number; maxTokens?: number };
+  /**
+   * Set only where the payload has already been filtered for a recipient that
+   * may not see private memory: private context entries stripped, sealed
+   * replies replaced by WITHHELD. `Engine.call` refuses an untrusted
+   * recipient on a turn handling private memory unless this says the
+   * filtering was done deliberately, so a new call path fails closed rather
+   * than inheriting a boundary nobody applied to it.
+   */
+  sanitized?: boolean;
   system: string;
   messages: WireMessage[];
   tools?: ToolDefinition[];
@@ -83,11 +110,17 @@ export interface ModelReply {
    * provider. See AGENTS.md ("Never persist provider thinking blocks").
    */
   reasoning?: string;
+  /** Advisor sub-inference, when the request carried the advisor tool. */
+  advisor?: { model: string; calls: number; input: number; output: number };
 }
 export interface Transport {
   complete(req: ModelRequest): Promise<ModelReply>;
 }
+/** 408/409/429 and anything 5xx are worth another attempt; 4xx is not. */
+export const retryable = (status: number) =>
+  status === 408 || status === 409 || status === 429 || status >= 500;
 export class ProviderError extends Error {
+  readonly retryable: boolean;
   constructor(public status: number) {
     super(
       status === 401 || status === 403
@@ -98,6 +131,7 @@ export class ProviderError extends Error {
             ? "Provider rate limit reached. Try again shortly."
             : "Provider request failed. Check the endpoint, model and connection.",
     );
+    this.retryable = retryable(status);
   }
 }
 export class Stopped extends Error {
@@ -157,6 +191,15 @@ export function priceForModel(provider: Provider, s: Settings, model: string) {
  * Haiku 4.5 predates adaptive thinking and rejects `output_config.effort`, so
  * the worker tier sends neither. Sending them would 400 the whole sub-task.
  */
+/**
+ * Beta features every Claude request opts into. Thinking-binding controls
+ * make a prefix mismatch drop the block instead of failing the request.
+ */
+export const BETAS = ["thinking-binding-controls-2026-08-01"];
+/** The advisor tool is a beta of its own; sent only when one is attached. */
+export const ADVISOR_BETA = "advisor-tool-2026-03-01";
+/** Continuations of a paused turn before giving up on it. */
+const PAUSE_HOPS = 5;
 const takesAdaptiveThinking = (model: string) => !/haiku/i.test(model);
 const dataUrl = (m: MediaPart) => `data:${m.mediaType};base64,${m.data}`;
 /**
@@ -277,36 +320,82 @@ export class Clients implements Transport {
     const client = new Anthropic({
       apiKey: this.settings.key("anthropic"),
       baseURL: s.anthropicBaseUrl,
-      maxRetries: 0,
+      // The SDK retries 408/409/429/5xx with exponential backoff and honours
+      // retry-after. Running at 0 meant one rate limit discarded a whole turn.
+      maxRetries: RETRIES,
       fetch: this.fetcher,
-      timeout: 600000,
+      timeout: ATTEMPT_TIMEOUT,
     });
     const model = r.model?.trim() || modelFor("claude", s, r.tier);
     const modern = takesAdaptiveThinking(model);
     const params = {
       model,
       max_tokens: r.maxTokens,
+      ...(r.toolChoice ? { tool_choice: r.toolChoice } : {}),
       system: [
         { type: "text", text: r.system, cache_control: { type: "ephemeral" } },
       ],
       messages: anthropicMessages(r.messages),
       ...(modern ? { output_config: { effort: r.effort ?? s.effort } } : {}),
-      tools: r.tools?.map((t, i) => ({
-        ...t,
-        ...(i === r.tools!.length - 1
-          ? { cache_control: { type: "ephemeral" as const } }
-          : {}),
-      })),
+      // The advisor tool goes first so the cache breakpoint stays on the last
+      // ordinary tool; its own prompt-side cache is set on the tool itself.
+      ...(r.advisor || r.tools
+        ? {
+            tools: [
+              ...(r.advisor
+                ? [
+                    {
+                      type: "advisor_20260301",
+                      name: "advisor",
+                      model: r.advisor.model,
+                      ...(r.advisor.maxUses
+                        ? { max_uses: r.advisor.maxUses }
+                        : {}),
+                      ...(r.advisor.maxTokens
+                        ? { max_tokens: r.advisor.maxTokens }
+                        : {}),
+                      caching: { type: "ephemeral", ttl: "5m" },
+                    },
+                  ]
+                : []),
+              ...(r.tools ?? []).map((t, i) => ({
+                ...t,
+                ...(i === r.tools!.length - 1
+                  ? { cache_control: { type: "ephemeral" as const } }
+                  : {}),
+              })),
+            ],
+          }
+        : {}),
       // Adaptive thinking: Claude decides its own depth. `display:"summarized"`
       // is what makes the reasoning layer visible at all -- the default omits
       // it. Thinking off simply omits the parameter rather than disabling it.
       ...(r.thinking && modern
-        ? { thinking: { type: "adaptive", display: "summarized" } }
+        ? {
+            thinking: {
+              type: "adaptive",
+              display: "summarized",
+              // Fable 5.1 binds a replayed thinking block to the exact prefix
+              // that produced it. The tool loop edits that prefix in place
+              // (stale tool results are cleared to pointers), so a replay can
+              // mismatch; drop_block turns what would be a 400 on a newer
+              // account into a dropped block for that turn.
+              block_binding: { prefix_mismatch_behavior: "drop_block" },
+            },
+          }
         : {}),
     } as any;
-    let result: Anthropic.Message;
-    if (r.onDelta) {
-      const stream = client.messages.stream(params, { signal: r.signal });
+    const options = {
+      signal: r.signal,
+      headers: {
+        "anthropic-beta": [...BETAS, ...(r.advisor ? [ADVISOR_BETA] : [])].join(
+          ",",
+        ),
+      },
+    };
+    const send = async (p: any): Promise<Anthropic.Message> => {
+      if (!r.onDelta) return client.messages.create(p, options);
+      const stream = client.messages.stream(p, options);
       for await (const event of stream) {
         if (event.type !== "content_block_delta") continue;
         if (event.delta.type === "text_delta")
@@ -314,10 +403,54 @@ export class Clients implements Transport {
         else if (event.delta.type === "thinking_delta")
           r.onDelta({ type: "thinking", text: event.delta.thinking });
       }
-      result = await stream.finalMessage();
-    } else {
-      result = await client.messages.create(params, { signal: r.signal });
+      return stream.finalMessage();
+    };
+    let result = await send(params);
+    // A long advisor-assisted turn can come back paused: the assistant
+    // content so far is appended unchanged and the request resent. The pieces
+    // are joined into one assistant message for replay and accounting.
+    const pieces: any[][] = [result.content];
+    const usages: any[] = [result.usage];
+    for (
+      let hop = 0;
+      (result.stop_reason as string) === "pause_turn" && hop < PAUSE_HOPS;
+      hop++
+    ) {
+      params.messages = [
+        ...params.messages,
+        { role: "assistant", content: result.content },
+      ];
+      result = await send(params);
+      pieces.push(result.content);
+      usages.push(result.usage);
     }
+    result = { ...result, content: pieces.flat() } as Anthropic.Message;
+    const sum = (key: string) =>
+      usages.reduce((n, u) => n + (u?.[key] ?? 0), 0);
+    // Advisor calls are separate sub-inferences, itemised per iteration and
+    // billed at the advisor model's rates; top-level usage is executor only.
+    const iterations = usages.flatMap((u) => u?.iterations ?? []);
+    const advised = iterations.filter(
+      (it: any) => it?.type === "advisor_message",
+    );
+    const advisor = r.advisor
+      ? {
+          model: r.advisor.model,
+          calls: advised.length,
+          input: advised.reduce(
+            (n: number, it: any) =>
+              n +
+              (it.input_tokens ?? 0) +
+              (it.cache_read_input_tokens ?? 0) +
+              (it.cache_creation_input_tokens ?? 0),
+            0,
+          ),
+          output: advised.reduce(
+            (n: number, it: any) => n + (it.output_tokens ?? 0),
+            0,
+          ),
+        }
+      : undefined;
     const thinking = result.content
       .filter((b) => b.type === "thinking")
       .map((b) => (b as any).thinking as string)
@@ -378,13 +511,14 @@ export class Clients implements Transport {
       },
       model: result.model,
       input:
-        result.usage.input_tokens +
-        (result.usage.cache_read_input_tokens ?? 0) +
-        (result.usage.cache_creation_input_tokens ?? 0),
-      cached: result.usage.cache_read_input_tokens ?? 0,
-      cacheWrite: result.usage.cache_creation_input_tokens ?? 0,
-      output: result.usage.output_tokens,
+        sum("input_tokens") +
+        sum("cache_read_input_tokens") +
+        sum("cache_creation_input_tokens"),
+      cached: sum("cache_read_input_tokens"),
+      cacheWrite: sum("cache_creation_input_tokens"),
+      output: sum("output_tokens"),
       truncated: result.stop_reason === "max_tokens",
+      ...(advisor ? { advisor } : {}),
     };
   }
   /** ChatGPT, Gemini and DeepSeek all speak the OpenAI chat-completions API. */
@@ -397,9 +531,9 @@ export class Clients implements Transport {
     const client = new OpenAI({
       apiKey: this.settings.key(CREDENTIAL[r.provider]),
       baseURL: cfg.baseURL,
-      maxRetries: 0,
+      maxRetries: RETRIES,
       fetch: this.fetcher,
-      timeout: 600000,
+      timeout: ATTEMPT_TIMEOUT,
     });
     const tokenLimit =
       provider === "chatgpt"

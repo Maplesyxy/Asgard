@@ -4,6 +4,9 @@ import {
   CallRecord,
   ContextEntry,
   Dashboard,
+  Gap,
+  GapKind,
+  GapStatus,
   Message,
   NodeSummary,
   NodeWrite,
@@ -36,6 +39,7 @@ export class Store {
   CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,action TEXT NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
+  CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
   PRAGMA user_version = 1;`);
     if (!this.get("/")) {
       this.write({
@@ -392,9 +396,116 @@ export class Store {
           s.messages.map(({ reasoning: _reasoning, ...m }) => m),
         ),
         summary: "Full user/assistant transcript. Never loaded automatically.",
-        private: s.private,
+        // The raw transcript holds every sealed reply in full, so it is
+        // private if any of them is -- unlocking the chat does not unseal
+        // what was written while private memory was in context.
+        private: s.private || s.messages.some((m) => m.sealed),
       });
     })();
+  }
+  // ---- gaps: the self-improvement ledger ----------------------------------
+  /**
+   * Record a gap, or count a repeat of one. Same fingerprint = same gap. A
+   * repeat of a dismissed gap stays dismissed (the user said no); a repeat
+   * of an applied one reopens it, because the fix evidently did not take.
+   */
+  recordGap(g: {
+    session: string | null;
+    kind: GapKind;
+    title: string;
+    detail: string;
+    fingerprint?: string;
+  }): { gap: Gap; fresh: boolean } {
+    const fingerprint =
+      g.fingerprint ??
+      g.kind +
+        ":" +
+        g.title
+          .toLowerCase()
+          .replace(/[^a-z.]+/g, " ")
+          .trim()
+          .slice(0, 120);
+    const existing = this.db
+      .prepare("SELECT * FROM gaps WHERE fingerprint=?")
+      .get(fingerprint) as Gap | undefined;
+    if (existing) {
+      const status: GapStatus =
+        existing.status === "applied" || existing.status === "failed"
+          ? "open"
+          : existing.status;
+      this.db
+        .prepare(
+          "UPDATE gaps SET count=count+1,updated_at=?,status=?,detail=CASE WHEN length(detail)<4000 THEN detail||char(10)||'---'||char(10)||? ELSE detail END WHERE id=?",
+        )
+        .run(now(), status, g.detail.slice(0, 2000), existing.id);
+      return {
+        gap: this.gap(existing.id)!,
+        fresh: existing.status !== status && status === "open",
+      };
+    }
+    const t = now();
+    const gap: Gap = {
+      id: randomUUID(),
+      created_at: t,
+      updated_at: t,
+      session: g.session,
+      kind: g.kind,
+      title: g.title.slice(0, 200),
+      detail: g.detail.slice(0, 6000),
+      fingerprint,
+      count: 1,
+      status: "open",
+      branch: null,
+      worktree: null,
+      summary: "",
+      diff: "",
+      tests: "",
+      log: "",
+      proposal_id: null,
+      run_at: null,
+    };
+    this.db
+      .prepare(
+        "INSERT INTO gaps VALUES(@id,@created_at,@updated_at,@session,@kind,@title,@detail,@fingerprint,@count,@status,@branch,@worktree,@summary,@diff,@tests,@log,@proposal_id,@run_at)",
+      )
+      .run(gap);
+    return { gap, fresh: true };
+  }
+  gap(id: string) {
+    return this.db.prepare("SELECT * FROM gaps WHERE id=?").get(id) as
+      Gap | undefined;
+  }
+  gaps(status?: GapStatus | GapStatus[]) {
+    if (!status)
+      return this.db
+        .prepare("SELECT * FROM gaps ORDER BY updated_at DESC LIMIT 200")
+        .all() as Gap[];
+    const list = Array.isArray(status) ? status : [status];
+    return this.db
+      .prepare(
+        `SELECT * FROM gaps WHERE status IN (${list.map(() => "?").join(",")}) ORDER BY count DESC, updated_at DESC`,
+      )
+      .all(...list) as Gap[];
+  }
+  updateGap(id: string, patch: Partial<Gap>) {
+    const current = this.gap(id);
+    if (!current) throw new Error("Gap no longer exists.");
+    const next = { ...current, ...patch, updated_at: now() };
+    this.db
+      .prepare(
+        "UPDATE gaps SET updated_at=@updated_at,status=@status,branch=@branch,worktree=@worktree,summary=@summary,diff=@diff,tests=@tests,log=@log,proposal_id=@proposal_id,run_at=@run_at,count=@count WHERE id=@id",
+      )
+      .run(next);
+    return next;
+  }
+  /** Improvement runs started since local midnight, for the daily cap. */
+  improveRunsToday(now = new Date()) {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    const r = this.db
+      .prepare("SELECT count(*) n FROM gaps WHERE run_at>=?")
+      .get(start.toISOString()) as { n: number };
+    return r.n;
   }
   propose(action: string, payload: unknown) {
     const id = randomUUID();
@@ -407,6 +518,16 @@ export class Store {
     return this.db
       .prepare("SELECT * FROM proposals ORDER BY created_at")
       .all() as Proposal[];
+  }
+  /** Estimated spend since midnight, for the daily ceiling. */
+  spentToday(now = new Date()) {
+    const day = now.toISOString().slice(0, 10);
+    const r = this.db
+      .prepare(
+        "SELECT coalesce(sum(cost),0) spent FROM calls WHERE substr(timestamp,1,10)=?",
+      )
+      .get(day) as { spent: number };
+    return r.spent;
   }
   log(c: CallRecord) {
     const id = randomUUID();

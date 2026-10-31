@@ -2,15 +2,17 @@ import {
   app,
   BrowserWindow,
   ipcMain,
+  Notification,
   safeStorage,
   session,
   dialog,
 } from "electron";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import {
+  ConsentRequest,
   Path,
   PROVIDERS,
   SendSchema,
@@ -22,6 +24,8 @@ import { Store, within } from "./store";
 import { SettingsStore } from "./settings";
 import { Clients, ProviderError } from "./providers";
 import { Engine } from "./engine";
+import { Improver } from "./improve";
+import { importSkills } from "./skills";
 const smoke = process.argv.includes("--smoke-test");
 if (smoke) app.setPath("userData", join(process.cwd(), "work/smoke-profile"));
 let store: Store,
@@ -163,7 +167,77 @@ app.whenReady().then(() => {
   store = new Store(join(data, "asgard.sqlite"));
   chmodSync(join(data, "asgard.sqlite"), 0o600);
   const settings = new SettingsStore(store, safeStorage);
-  engine = new Engine(store, settings, new Clients(settings));
+  try {
+    importSkills(store, join(data, "skills"));
+  } catch (e) {
+    console.error("Skills import failed:", e);
+  }
+  // The only place anything sensitive can be approved. Modal, shows what it
+  // wants in full, and defaults to refusing: the dialog is reached when a
+  // page the agent just read could be the thing asking. Shared by the engine
+  // and the improver so there is exactly one of these in the app.
+  const askUser = async (request: ConsentRequest): Promise<boolean> => {
+    {
+      if (!win) return false;
+      win.show();
+      const proceed =
+        request.kind === "trust-folder"
+          ? "Trust for this conversation"
+          : request.kind === "run-after-web" || request.kind === "run-command"
+            ? "Run once"
+            : request.kind === "improve-run"
+              ? "Start the agent"
+              : "Spend it";
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning",
+        title: request.title,
+        message: request.title,
+        // Every prompt says the same three things: what it wants, how it will
+        // do it, and what refusing costs. Refusing is always the default.
+        detail: `${request.detail}\n\nIf you decline: ${request.ifDeclined}`,
+        buttons: ["Don't", proceed],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
+    }
+  };
+  engine = new Engine(
+    store,
+    settings,
+    new Clients(settings),
+    undefined,
+    undefined,
+    askUser,
+  );
+  // Self-improvement. Gaps the engine records are debounced into runs; what
+  // a run produces is a proposal, decided below like any other.
+  const improver = new Improver({
+    store,
+    settings,
+    consent: askUser,
+    repo: () =>
+      settings.get().repoPath || (app.isPackaged ? "" : app.getAppPath()),
+    packaged: app.isPackaged,
+    emit: (e) => {
+      if (win && !win.isDestroyed()) win.webContents.send("asgard:stream", e);
+      if (
+        e.type === "improve" &&
+        e.stage === "proposed" &&
+        Notification.isSupported() &&
+        !win?.isFocused()
+      )
+        new Notification({
+          title: "Asgard has an improvement to review",
+          body: e.text,
+          silent: true,
+        }).show();
+    },
+  });
+  engine.onGap = (gap, fresh) => {
+    if (fresh) improver.schedule(gap.id);
+  };
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   const handler = (
@@ -214,6 +288,7 @@ app.whenReady().then(() => {
     nodes: store.summaries(),
     sessions: store.sessions(),
     proposals: store.proposals(),
+    gaps: store.gaps(),
   }));
   handler("read", Path, (p) => store.read(p));
   handler("search", z.string().max(2000), (q) => store.search(q, "/", 60));
@@ -245,6 +320,8 @@ app.whenReady().then(() => {
             openai: z.string().max(1000).optional(),
             deepseek: z.string().max(1000).optional(),
             gemini: z.string().max(1000).optional(),
+            brave: z.string().max(1000).optional(),
+            browserbase: z.string().max(1000).optional(),
           })
           .strict(),
       })
@@ -268,20 +345,37 @@ app.whenReady().then(() => {
     (v) => {
       idle();
       const s = store.session(v.id);
-      if (s.private && !v.value && s.messages.length)
-        throw new Error(
-          "A private conversation stays private. Start a new public session instead.",
-        );
+      // Both directions, with no prompt and no refusal. Unlocking used to be
+      // impossible because the lock was the only thing keeping private memory
+      // away from other vendors; the boundary now sits at the provider, so
+      // replies written with private memory in context stay withheld from
+      // them whatever this switch says, and the switch is free to be a
+      // switch. See PRIVATE_SAFE and Message.sealed.
+      if (s.ended)
+        throw new Error("This chat is closed. Its privacy cannot be changed.");
       s.private = v.value;
       store.saveSession(s);
+      return { private: s.private };
     },
   );
   // Streaming progress goes back to the one trusted frame that asked for it.
-  handler("send", SendSchema, (v, event) =>
-    engine.send(v, (e: StreamEvent) => {
+  handler("send", SendSchema, async (v, event) => {
+    // An auto-loop can run for minutes, so its outcome is worth a desktop
+    // notification -- but only when the window is not already in front.
+    let outcome: Extract<StreamEvent, { type: "loop" }> | null = null;
+    const saved = await engine.send(v, (e: StreamEvent) => {
+      if (e.type === "loop") outcome = e;
       if (!event.sender.isDestroyed()) event.sender.send("asgard:stream", e);
-    }),
-  );
+    });
+    const last = outcome as Extract<StreamEvent, { type: "loop" }> | null;
+    if (v.autoLoop && last && Notification.isSupported() && !win?.isFocused())
+      new Notification({
+        title: last.satisfactory ? "Asgard finished" : "Asgard stopped",
+        body: last.reason,
+        silent: !last.satisfactory,
+      }).show();
+    return saved;
+  });
   // Deliberately outside `idle()`: stopping is only useful while busy.
   handler("cancel", z.undefined(), () => engine.cancel());
   handler("endSession", z.string().uuid(), (id) => engine.end(id));
@@ -302,11 +396,52 @@ app.whenReady().then(() => {
   handler(
     "decide",
     z.object({ id: z.string().uuid(), accept: z.boolean() }).strict(),
-    (v) => {
+    async (v) => {
       idle();
+      const proposal = store.proposals().find((p) => p.id === v.id);
+      if (proposal?.action === "improve") {
+        const { gapId } = JSON.parse(proposal.payload) as { gapId: string };
+        store.db.prepare("DELETE FROM proposals WHERE id=?").run(v.id);
+        if (v.accept) await improver.accept(gapId);
+        else improver.reject(gapId);
+        return;
+      }
       engine.decide(v.id, v.accept);
     },
   );
+  handler(
+    "reportGap",
+    z
+      .object({
+        sessionId: z.string().uuid().nullable(),
+        detail: z.string().max(6000),
+      })
+      .strict(),
+    (v) => {
+      const session = v.sessionId ? store.session(v.sessionId) : null;
+      const title =
+        v.detail.split("\n")[0].slice(0, 120) || "A reply did not work";
+      engine.recordGap(session ?? null, "user_reported", title, v.detail);
+    },
+  );
+  handler("improve", z.string().uuid(), async (id) => {
+    const gap = store.gap(id);
+    if (!gap) throw new Error("Gap no longer exists.");
+    if (gap.status !== "open") throw new Error(`This gap is ${gap.status}.`);
+    void improver.run(id).catch(() => {
+      /* reported through the stream */
+    });
+  });
+  handler("dismissGap", z.string().uuid(), (id) => improver.dismiss(id));
+  handler("reloadSkills", z.undefined(), () => {
+    idle();
+    return importSkills(store, join(data, "skills"));
+  });
+  handler("relaunch", z.undefined(), () => {
+    quitting = true;
+    app.relaunch();
+    app.exit(0);
+  });
   handler(
     "forkSession",
     z
@@ -332,9 +467,33 @@ app.whenReady().then(() => {
     z.array(z.string().min(1).max(4096).startsWith("/")).min(1).max(40),
     (paths: string[]) => {
       idle();
-      return engine.attachments.read(paths);
+      return noteSkips(engine.attachments.read(paths));
     },
   );
+  // A skipped attachment is the most common gap of all: the user handed
+  // Asgard a file and it could not use it. Logged by type and reason so a
+  // dozen .docx drops become one well-counted entry; transient reasons (an
+  // empty or missing file) are not gaps in Asgard.
+  const noteSkips = <
+    T extends { name: string; included: boolean; reason?: string },
+  >(
+    list: T[],
+  ) => {
+    for (const a of list) {
+      if (a.included || !a.reason) continue;
+      if (/empty file|not found|symbolic link|could not be read/.test(a.reason))
+        continue;
+      const ext = extname(a.name).toLowerCase() || "(no extension)";
+      engine.recordGap(
+        null,
+        "attachment",
+        `Cannot use ${ext} attachments: ${a.reason.replace(/^Skipped: /, "").replace(/\.$/, "")}`,
+        `The user attached "${a.name}" and Asgard skipped it. Reason: ${a.reason}\nHandling it well means reading the useful content of such files (text, tables, slide text, cell values) within the existing attachment limits in src/main/attachments.ts, with a test on a small fixture.`,
+        `attachment:${ext}:${a.reason}`,
+      );
+    }
+    return list;
+  };
   // The OS file picker is the other user-initiated entry point. Like a drop,
   // main reads only what the user selected in the dialog.
   handler("pickFiles", z.undefined(), async () => {
@@ -346,7 +505,7 @@ app.whenReady().then(() => {
       properties: ["openFile", "openDirectory", "multiSelections"],
     });
     if (result.canceled || !result.filePaths.length) return [];
-    return engine.attachments.read(result.filePaths.slice(0, 40));
+    return noteSkips(engine.attachments.read(result.filePaths.slice(0, 40)));
   });
   handler(
     "releaseAttachments",

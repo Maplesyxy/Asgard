@@ -20,11 +20,13 @@ import {
   Copy,
   FileText,
   FileType2,
+  Flag,
   Folder,
   GitBranch,
   Image as ImageIcon,
   Layers3,
   LockKeyhole,
+  LockKeyholeOpen,
   Monitor,
   Moon,
   Network,
@@ -277,10 +279,13 @@ function TurnActions({
   text,
   onRetry,
   onBranch,
+  onFlag,
 }: {
   text: string;
   onRetry?: () => void;
   onBranch?: () => void;
+  /** The user says this reply did not work; it is logged as a gap. */
+  onFlag?: () => void;
 }) {
   const [copied, copy] = useCopy();
   return (
@@ -291,6 +296,15 @@ function TurnActions({
       {onRetry && (
         <button aria-label="Ask again" title="Ask again" onClick={onRetry}>
           <RefreshCw size={14} />
+        </button>
+      )}
+      {onFlag && (
+        <button
+          aria-label="Didn't work"
+          title="Didn't work — log it so Asgard can improve itself"
+          onClick={onFlag}
+        >
+          <Flag size={14} />
         </button>
       )}
       {onBranch && (
@@ -350,6 +364,7 @@ interface Live {
   provider?: Provider;
   tools: string[];
   delegates: { task: string; done: boolean }[];
+  loop?: { iteration: number; limit: number; reason: string };
 }
 const EMPTY_LIVE = {
   text: "",
@@ -365,6 +380,9 @@ function LiveTurn({ live }: { live: Live }) {
         <span className="pulse" />
         {live.stage}
         {live.provider ? " · " + PROVIDER_LABEL[live.provider] : ""}
+        {live.loop
+          ? ` · pass ${live.loop.iteration} of ${live.loop.limit}`
+          : ""}
       </div>
       {live.thinking && <Thinking text={live.thinking} live />}
       {live.delegates.length > 0 && (
@@ -424,6 +442,7 @@ function App() {
       nodes: [],
       sessions: [],
       proposals: [],
+      gaps: [],
     }),
     [screen, setScreen] = useState<"chat" | "dashboard" | "settings">("chat"),
     [active, setActive] = useState(""),
@@ -448,6 +467,9 @@ function App() {
     // "<sessionId>:<message.at>" and survives the post-send state refresh.
     [thoughts, setThoughts] = useState<Record<string, string>>({}),
     [deepResearch, setDeepResearch] = useState(false),
+    [branching, setBranching] = useState(true),
+    [meshing, setMeshing] = useState(true),
+    [autoLoop, setAutoLoop] = useState(false),
     [highStakes, setHighStakes] = useState(false),
     [advanced, setAdvanced] = useState(false),
     [format, setFormat] = useState<"text" | "json">("text"),
@@ -470,6 +492,26 @@ function App() {
       data.sessions.some((s) => s.id === a) ? a : (data.sessions[0]?.id ?? ""),
     );
     return data;
+  }
+  /** "Didn't work": log the exchange as a gap for the improver. */
+  async function flag(index: number) {
+    if (!session) return;
+    const reply = session.messages[index]?.content ?? "";
+    const asked =
+      session.messages
+        .slice(0, index)
+        .reverse()
+        .find((m) => m.role === "user")?.content ?? "";
+    await run(async () => {
+      await api.reportGap(
+        session.id,
+        `Reply did not work for: ${asked.slice(0, 160).replace(/\s+/g, " ")}\n\nUSER ASKED:\n${asked.slice(0, 2000)}\n\nASGARD REPLIED:\n${reply.slice(0, 2000)}`,
+      );
+      setNotice(
+        "Logged. Asgard will look for a way to do better and ask you before changing anything.",
+      );
+      await refresh();
+    });
   }
   async function run(fn: () => Promise<unknown>) {
     setError("");
@@ -516,6 +558,12 @@ function App() {
   useEffect(
     () =>
       api.onStream((e: StreamEvent) => {
+        if (e.type === "improve") {
+          if (e.stage === "failed") setError("Self-improvement: " + e.text);
+          else if (e.stage !== "progress") setNotice(e.text);
+          if (e.stage !== "progress") void refresh();
+          return;
+        }
         setLive((prev) => {
           if (e.type === "done")
             return prev && { ...prev, stage: "Saving to memory" };
@@ -533,6 +581,15 @@ function App() {
             };
           if (e.type === "tool")
             return { ...base, tools: [...base.tools, e.name].slice(-8) };
+          if (e.type === "loop")
+            return {
+              ...base,
+              loop: {
+                iteration: e.iteration,
+                limit: e.limit,
+                reason: e.reason,
+              },
+            };
           if (e.type === "council") {
             const task = `${e.role} · round ${e.round}`;
             const delegates = base.delegates.some((d) => d.task === task)
@@ -773,10 +830,43 @@ function App() {
           </select>
           <button
             className={"ghost chipish" + (deepResearch ? " on" : "")}
-            title="Deep research: the orchestrator answers and delegates bulk work to the worker model"
+            title="Deep research: the orchestrator answers and may hand work to subagents"
             onClick={() => setDeepResearch(!deepResearch)}
           >
             <Telescope size={14} /> Deep research
+          </button>
+          {deepResearch && (
+            <span className="sub-switches">
+              <label
+                className="checkbox"
+                title="Compare approaches side by side, and run pre-registered experiments into a research tree"
+              >
+                <input
+                  type="checkbox"
+                  checked={branching}
+                  onChange={(e) => setBranching(e.target.checked)}
+                />
+                <GitBranch size={13} /> Branching
+              </label>
+              <label
+                className="checkbox"
+                title="Convene a council: the models write independently, then read each other and argue it out"
+              >
+                <input
+                  type="checkbox"
+                  checked={meshing}
+                  onChange={(e) => setMeshing(e.target.checked)}
+                />
+                <Network size={13} /> Meshing
+              </label>
+            </span>
+          )}
+          <button
+            className={"ghost chipish" + (autoLoop ? " on" : "")}
+            title="Keep going until an independent reviewer says the request is met, or a limit stops it. Esc stops it at any point."
+            onClick={() => setAutoLoop(!autoLoop)}
+          >
+            <RefreshCw size={14} /> Auto-loop
           </button>
           <button
             className={"ghost chipish" + (highStakes ? " on" : "")}
@@ -988,8 +1078,35 @@ function App() {
             {screen === "chat" && session?.project && (
               <span className="project">{initials(session.project)}</span>
             )}
-            {screen === "chat" && session?.private && (
-              <span className="private-pill">
+            {screen === "chat" && session && !session.ended && (
+              <button
+                className={"private-pill" + (session.private ? " on" : " off")}
+                disabled={busy}
+                title={
+                  session.private
+                    ? "This chat is locked to Claude. Click to unlock it so other providers can serve it. Replies already written with private memory in context stay withheld from them."
+                    : "Other providers may serve this chat. Private memory is withheld from them either way. Click to lock the whole chat to Claude."
+                }
+                onClick={() =>
+                  void run(async () => {
+                    await api.setPrivate(session.id, !session.private);
+                    await refresh();
+                  })
+                }
+              >
+                {session.private ? (
+                  <>
+                    <LockKeyhole size={11} /> Private · Claude only
+                  </>
+                ) : (
+                  <>
+                    <LockKeyholeOpen size={11} /> Lock to Claude
+                  </>
+                )}
+              </button>
+            )}
+            {screen === "chat" && session?.ended && session.private && (
+              <span className="private-pill on">
                 <LockKeyhole size={11} /> Private · Claude only
               </span>
             )}
@@ -1112,6 +1229,11 @@ function App() {
                             ) : null}
                           </div>
                           <div className="turn-foot">
+                            {m.auto && (
+                              <span className="auto-turn">
+                                <RefreshCw size={11} /> auto-continued
+                              </span>
+                            )}
                             <time>{clock(m.at)}</time>
                             <TurnActions text={m.content} />
                           </div>
@@ -1140,6 +1262,7 @@ function App() {
                                   : () => void send(priorPrompt(i))
                               }
                               onBranch={busy ? undefined : () => void branch(i)}
+                              onFlag={() => void flag(i)}
                             />
                           </div>
                         </article>
@@ -1177,6 +1300,7 @@ function App() {
                     )}
                     {composerBox}
                     <p className="dock-note">
+                      {autoLoop ? "Auto-loop on — esc stops it. " : ""}
                       {deepResearch
                         ? "Deep research — the orchestrator may delegate sub-tasks to the worker model."
                         : "Quick tier. Turn on deep research for the full mesh."}{" "}
@@ -1421,7 +1545,21 @@ function MemoryModal({
                   <div>
                     <strong>{data.title ?? p.action}</strong>
                     <small>{data.path}</small>
-                    <p>{data.content ?? JSON.stringify(data)}</p>
+                    <p style={{ whiteSpace: "pre-wrap" }}>
+                      {data.content ?? JSON.stringify(data)}
+                    </p>
+                    {p.action === "improve" &&
+                      (() => {
+                        const gap = state.gaps.find((g) => g.id === data.gapId);
+                        return gap?.diff ? (
+                          <details>
+                            <summary>Show the code change</summary>
+                            <pre className="diff">
+                              {gap.diff.slice(0, 60000)}
+                            </pre>
+                          </details>
+                        ) : null;
+                      })()}
                   </div>
                   <div className="proposal-actions">
                     <button
@@ -1451,6 +1589,53 @@ function MemoryModal({
                 </div>
               );
             })}
+          </div>
+        )}
+        {state.gaps.some(
+          (g) => g.status === "open" || g.status === "working",
+        ) && (
+          <div className="proposals gaps">
+            {state.gaps
+              .filter((g) => g.status === "open" || g.status === "working")
+              .slice(0, 8)
+              .map((g) => (
+                <div className="proposal" key={g.id}>
+                  <div>
+                    <strong>{g.title}</strong>
+                    <small>
+                      {g.kind.replace("_", " ")} · seen {g.count}× ·{" "}
+                      {g.status === "working" ? "being worked on…" : "open gap"}
+                    </small>
+                  </div>
+                  <div className="proposal-actions">
+                    <button
+                      disabled={busy || g.status === "working"}
+                      onClick={() =>
+                        void run(async () => {
+                          await api.dismissGap(g.id);
+                          await refresh();
+                        })
+                      }
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      className="primary"
+                      disabled={busy || g.status === "working"}
+                      onClick={() =>
+                        void run(async () => {
+                          await api.improve(g.id);
+                          notify(
+                            "Working on it in the background. A proposal will appear here.",
+                          );
+                        })
+                      }
+                    >
+                      <Wrench size={12} /> Improve now
+                    </button>
+                  </div>
+                </div>
+              ))}
           </div>
         )}
         <div className="memory-body">
@@ -1528,6 +1713,7 @@ function MemoryModal({
                       {[
                         "folder",
                         "rule",
+                        "skill",
                         "fact",
                         "decision",
                         "plan",
@@ -1761,7 +1947,8 @@ const PROVIDER_CARDS = [
   {
     provider: "claude" as Provider,
     credential: "anthropic" as const,
-    blurb: "Built in · every chat, and the only provider private chats may use",
+    blurb:
+      "Built in · every chat, and the only provider private memory reaches",
     modelField: "anthropicModel" as const,
     models: [
       ["anthropicModel", "Deep research · thinks and decides"],
@@ -1776,7 +1963,7 @@ const PROVIDER_CARDS = [
       ["anthropicWorkerPrice", "Worker"],
     ] as [keyof Settings, string][],
     keyHint: "Enter Anthropic API key",
-    note: "Quick (Sonnet) answers ordinary turns on its own. Switching on Deep research hands the turn to the orchestrator (Fable), which does the reasoning and decisions and pushes bulk reading, digests and compaction down to the worker (Opus). All three are Anthropic, so the mesh still runs inside a private chat.",
+    note: "Quick (Sonnet) answers ordinary turns on its own. Switching on Deep research hands the turn to the orchestrator (Fable), which does the reasoning and decisions and pushes bulk reading, digests and compaction down to the worker (Opus). All three are Anthropic, so the mesh still runs in full in a chat you have locked.",
   },
   {
     provider: "chatgpt" as Provider,
@@ -1786,7 +1973,7 @@ const PROVIDER_CARDS = [
     urlField: "openaiBaseUrl" as const,
     priceField: "openaiPrice" as const,
     keyHint: "Enter OpenAI API key",
-    note: "Auto never selects ChatGPT; choose it in the composer. Private chats stay on Claude.",
+    note: "Auto never selects ChatGPT; choose it in the composer. A chat you have locked stays on Claude, and private memory never reaches ChatGPT in any chat.",
   },
   {
     provider: "gemini" as Provider,
@@ -1809,6 +1996,16 @@ const PROVIDER_CARDS = [
     note: "Auto never selects DeepSeek, so you can leave it unconfigured.",
   },
 ];
+type SettingsTab =
+  "providers" | "models" | "terminal" | "loop" | "improve" | "appearance";
+const SETTINGS_TABS: [SettingsTab, string][] = [
+  ["providers", "Providers"],
+  ["models", "Models & budgets"],
+  ["terminal", "Terminal & web"],
+  ["loop", "Loop & research"],
+  ["improve", "Self-improvement"],
+  ["appearance", "Appearance"],
+];
 function SettingsView({
   data,
   busy,
@@ -1827,10 +2024,28 @@ function SettingsView({
   setTheme: (t: Theme) => void;
 }) {
   const [values, setValues] = useState<Settings | null>(null),
-    [keys, setKeys] = useState<Record<string, string>>({});
+    [keys, setKeys] = useState<Record<string, string>>({}),
+    [status, setStatus] = useState(""),
+    [tab, setTab] = useState<SettingsTab>(() => {
+      try {
+        const saved = localStorage.getItem("asgard.settingsTab");
+        return SETTINGS_TABS.some(([id]) => id === saved)
+          ? (saved as SettingsTab)
+          : "providers";
+      } catch {
+        return "providers";
+      }
+    });
   useEffect(() => {
     if (data) setValues(data.values);
   }, [data]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("asgard.settingsTab", tab);
+    } catch {
+      /* per-viewer convenience only */
+    }
+  }, [tab]);
   if (!values || !data) return <div className="page">Loading settings…</div>;
   // Which council seats are actually usable right now, mirroring the engine's
   // deny-first rule: a key must be saved and a model must resolve.
@@ -1879,379 +2094,735 @@ function SettingsView({
             : "OS secure storage is unavailable. Saving keys is disabled."}{" "}
           · Asgard build {__APP_VERSION__}
         </div>
-        {PROVIDER_CARDS.map((card) => (
-          <section className="card" key={card.provider}>
-            <div className="card-heading">
-              <h3>
-                {PROVIDER_LABEL[card.provider]}
-                {card.provider === "claude" && (
-                  <em className="builtin">built in</em>
+        <nav className="settings-tabs" aria-label="Settings sections">
+          {SETTINGS_TABS.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={tab === id ? "on" : ""}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        {tab === "providers" &&
+          PROVIDER_CARDS.map((card) => (
+            <section className="card" key={card.provider}>
+              <div className="card-heading">
+                <h3>
+                  {PROVIDER_LABEL[card.provider]}
+                  {card.provider === "claude" && (
+                    <em className="builtin">built in</em>
+                  )}
+                </h3>
+                <span className="connection">
+                  {data.keys[card.credential] ? "Key saved" : "Not connected"}
+                </span>
+              </div>
+              <p className="muted">{card.blurb}</p>
+              <label>
+                API key
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={keys[card.credential] ?? ""}
+                  placeholder={
+                    data.keys[card.credential]
+                      ? "Saved securely · leave blank to keep"
+                      : card.keyHint
+                  }
+                  onChange={(e) =>
+                    setKeys({ ...keys, [card.credential]: e.target.value })
+                  }
+                />
+              </label>
+              <div className="form-grid">
+                {(card.models ?? [[card.modelField, "Model ID"]]).map(
+                  ([name, label]) => field(name as keyof Settings, label),
                 )}
-              </h3>
-              <span className="connection">
-                {data.keys[card.credential] ? "Key saved" : "Not connected"}
-              </span>
+                {field(card.urlField, "API base URL")}
+              </div>
+              <p className="muted small">{card.note}</p>
+              <button
+                disabled={
+                  busy ||
+                  !data.keys[card.credential] ||
+                  !String(data.values[card.modelField]).trim()
+                }
+                onClick={() =>
+                  void run(async () => {
+                    const r = await api.testProvider(card.provider);
+                    notify(r.text + " Cached tokens: " + r.cachedTokens);
+                  })
+                }
+              >
+                Test saved connection
+              </button>
+            </section>
+          ))}
+        {tab === "models" && (
+          <section className="card">
+            <h3>Reasoning & budgets</h3>
+            <p className="muted">
+              Thinking is drawn from the same budget as the answer, so keep the
+              output ceiling generous. Lower effort means faster, cheaper
+              replies. Set delegated sub-tasks to 0 to turn the mesh off and let
+              the orchestrator do everything itself.
+            </p>
+            <div className="form-grid">
+              <label>
+                Reasoning effort
+                <select
+                  value={values.effort}
+                  onChange={(e) =>
+                    setValues({ ...values, effort: e.target.value as any })
+                  }
+                >
+                  {(["low", "medium", "high", "max"] as const).map((e) => (
+                    <option key={e} value={e}>
+                      {e}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {field("hardMaxTokens", "Claude max output tokens", "number")}
+              {field(
+                "delegationLimit",
+                "Delegated sub-tasks per deep turn",
+                "number",
+              )}
+              {field("easyMaxTokens", "Cheap-tier max output tokens", "number")}
+              {field("compactionThreshold", "Compact chat at tokens", "number")}
+              {field("toolOutputTokens", "Tool output token limit", "number")}
+              {field("retrievalLimit", "Retrieved memories per turn", "number")}
             </div>
-            <p className="muted">{card.blurb}</p>
-            <label>
-              API key
+            <label className="checkbox">
               <input
-                type="password"
-                autoComplete="off"
-                value={keys[card.credential] ?? ""}
-                placeholder={
-                  data.keys[card.credential]
-                    ? "Saved securely · leave blank to keep"
-                    : card.keyHint
-                }
+                type="checkbox"
+                checked={values.thinking}
                 onChange={(e) =>
-                  setKeys({ ...keys, [card.credential]: e.target.value })
+                  setValues({ ...values, thinking: e.target.checked })
                 }
-              />
+              />{" "}
+              Show the thought process (adaptive thinking, summarised). Current
+              Claude models think whether or not this is on — turning it off
+              hides the reasoning without making the answer any faster. Lower
+              the effort above to actually speed a turn up.
+            </label>
+          </section>
+        )}
+        {tab === "appearance" && (
+          <section className="card">
+            <h3>Appearance</h3>
+            <p className="muted">
+              Light is the default. System follows your operating system.
+            </p>
+            <div className="theme-picker">
+              {(["light", "system", "dark"] as const).map((option) => (
+                <button
+                  key={option}
+                  className={theme === option ? "on" : ""}
+                  onClick={() => setTheme(option)}
+                >
+                  {option === "light" ? (
+                    <Sun size={14} />
+                  ) : option === "dark" ? (
+                    <Moon size={14} />
+                  ) : (
+                    <Monitor size={14} />
+                  )}
+                  {option}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        {tab === "terminal" && (
+          <section className="card">
+            <h3>Terminal & web</h3>
+            <p className="muted">
+              Commands run on this machine by default, in your home folder (or
+              the working directory below), inside a sandbox that keeps keys,
+              browser data, messages and shell startup files out of reach. The
+              first command in a conversation asks whether you trust Asgard with
+              the folder; say yes once and the rest of that conversation runs
+              without asking. Web pages are digested by a worker before the
+              orchestrator sees them and are never fetched on a turn holding
+              private memory. Once a turn has read a page, any command it then
+              wants to run always asks — that pairing is how a web page ends up
+              running code.
+            </p>
+            <div className="form-grid">
+              {field("spendPerTurn", "Ask above $ per turn", "number")}
+              {field("spendPerDay", "Ask above $ per day", "number")}
+            </div>
+            <p className="muted small">
+              Estimated from the prices above, so only as accurate as those.
+              Zero on either removes that ceiling. Asking again at each further
+              tranche, so a long turn cannot drift past what you agreed to.
+            </p>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.execution}
+                onChange={(e) =>
+                  setValues({ ...values, execution: e.target.checked })
+                }
+              />{" "}
+              Sandboxed command execution
             </label>
             <div className="form-grid">
-              {(card.models ?? [[card.modelField, "Model ID"]]).map(
-                ([name, label]) => field(name as keyof Settings, label),
-              )}
-              {field(card.urlField, "API base URL")}
-            </div>
-            <p className="muted small">{card.note}</p>
-            <button
-              disabled={
-                busy ||
-                !data.keys[card.credential] ||
-                !String(data.values[card.modelField]).trim()
-              }
-              onClick={() =>
-                void run(async () => {
-                  const r = await api.testProvider(card.provider);
-                  notify(r.text + " Cached tokens: " + r.cachedTokens);
-                })
-              }
-            >
-              Test saved connection
-            </button>
-          </section>
-        ))}
-        <section className="card">
-          <h3>Reasoning & budgets</h3>
-          <p className="muted">
-            Thinking is drawn from the same budget as the answer, so keep the
-            output ceiling generous. Lower effort means faster, cheaper replies.
-            Set delegated sub-tasks to 0 to turn the mesh off and let the
-            orchestrator do everything itself.
-          </p>
-          <div className="form-grid">
-            <label>
-              Reasoning effort
-              <select
-                value={values.effort}
-                onChange={(e) =>
-                  setValues({ ...values, effort: e.target.value as any })
-                }
-              >
-                {(["low", "medium", "high", "max"] as const).map((e) => (
-                  <option key={e} value={e}>
-                    {e}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {field("hardMaxTokens", "Claude max output tokens", "number")}
-            {field(
-              "delegationLimit",
-              "Delegated sub-tasks per deep turn",
-              "number",
-            )}
-            {field("easyMaxTokens", "Cheap-tier max output tokens", "number")}
-            {field("compactionThreshold", "Compact chat at tokens", "number")}
-            {field("toolOutputTokens", "Tool output token limit", "number")}
-            {field("retrievalLimit", "Retrieved memories per turn", "number")}
-          </div>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={values.thinking}
-              onChange={(e) =>
-                setValues({ ...values, thinking: e.target.checked })
-              }
-            />{" "}
-            Show the thought process (adaptive thinking, summarised)
-          </label>
-        </section>
-        <section className="card">
-          <h3>Appearance</h3>
-          <p className="muted">
-            Light is the default. System follows your operating system.
-          </p>
-          <div className="theme-picker">
-            {(["light", "system", "dark"] as const).map((option) => (
-              <button
-                key={option}
-                className={theme === option ? "on" : ""}
-                onClick={() => setTheme(option)}
-              >
-                {option === "light" ? (
-                  <Sun size={14} />
-                ) : option === "dark" ? (
-                  <Moon size={14} />
-                ) : (
-                  <Monitor size={14} />
-                )}
-                {option}
-              </button>
-            ))}
-          </div>
-        </section>
-        <section className="card">
-          <h3>Subagents</h3>
-          <p className="muted">
-            Named roles the orchestrator can delegate to on a deep research
-            turn. Each runs in a fresh context holding only the task it was
-            given; a role marked for the council also takes part in a
-            brainstorm. A role is offered only when its provider has a key, and
-            a private chat drops every role that is not Claude.
-          </p>
-          <div
-            className={"council-summary" + (vendors.length > 1 ? " ok" : "")}
-          >
-            {seated.length < 2 ? (
-              <>
-                <TriangleAlert size={14} />
-                Not enough council seats are configured, so a council would seat
-                the orchestrator against {seated[0]?.name ?? "itself"}. Add a
-                key for another provider to get an independent view.
-              </>
-            ) : (
-              <>
-                {vendors.length > 1 ? (
-                  <Check size={14} />
-                ) : (
-                  <TriangleAlert size={14} />
-                )}
-                Council seats:{" "}
-                {seated
-                  .slice(0, values.councilSeats)
-                  .map((r) => `${r.name} (${PROVIDER_LABEL[r.provider]})`)
-                  .join(" + ")}
-                {vendors.length > 1
-                  ? ` — ${vendors.length} vendors`
-                  : " — one vendor only; agreement here is one model agreeing with itself"}
-              </>
-            )}
-          </div>
-          {values.roles.map((role, i) => (
-            <div className="role-card" key={i}>
-              <div className="role-head">
-                <input
-                  className="role-name"
-                  value={role.name}
+              <label>
+                Where commands run
+                <select
+                  value={values.executionScope}
                   onChange={(e) =>
                     setValues({
                       ...values,
-                      roles: values.roles.map((r, j) =>
-                        j === i ? { ...r, name: e.target.value } : r,
-                      ),
+                      executionScope: e.target.value as "isolated" | "home",
                     })
                   }
-                />
-                <code>{role.id}</code>
-                <label className="checkbox">
+                >
+                  <option value="home">
+                    Your files (home folder or the directory below)
+                  </option>
+                  <option value="isolated">Isolated throwaway directory</option>
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span>Working directory — blank means your home folder</span>
+              <input
+                type="text"
+                spellCheck={false}
+                placeholder="e.g. /Users/you/Documents/project"
+                value={values.workspaceDir}
+                onChange={(e) =>
+                  setValues({ ...values, workspaceDir: e.target.value })
+                }
+              />
+            </label>
+            <p className="muted small">
+              In the home scope commands run in your home folder, or in the path
+              you give here, able to read and write your files. The isolated
+              scope runs them in a throwaway directory that cannot see your home
+              folder at all, always offline — useful for checking an exit code,
+              useless for real work. In both, SSH keys, cloud and npm
+              credentials, browser data, Mail, Messages and shell startup files
+              stay blocked by the sandbox, and the auto-loop is refused outright
+              — approving a command needs someone at the keyboard.
+            </p>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.commandNetwork}
+                onChange={(e) =>
+                  setValues({ ...values, commandNetwork: e.target.checked })
+                }
+              />{" "}
+              Commands may use the network (home scope only)
+            </label>
+            <label className="field">
+              <span>
+                Command search path — blank uses your login shell&rsquo;s
+              </span>
+              <input
+                type="text"
+                spellCheck={false}
+                placeholder="/opt/homebrew/bin:/Users/you/.local/bin"
+                value={values.commandPath}
+                onChange={(e) =>
+                  setValues({ ...values, commandPath: e.target.value })
+                }
+              />
+            </label>
+            <p className="muted small">
+              Blank reads PATH from your login shell once per app run, so conda,
+              nvm, cargo and the rest are found the way they are in a terminal.
+              Commands cannot read from the keyboard, so an interactive login
+              has to be done in a real terminal; a session it leaves behind is
+              then used here.
+            </p>
+            <label className="field">
+              <span>
+                Run before trust is given — one command prefix per line
+              </span>
+              <textarea
+                rows={4}
+                spellCheck={false}
+                placeholder={"git status\nls\nnpm test"}
+                value={values.allowedCommands.join("\n")}
+                onChange={(e) =>
+                  setValues({
+                    ...values,
+                    allowedCommands: e.target.value
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .slice(0, 60),
+                  })
+                }
+              />
+            </label>
+            <p className="muted small">
+              Matched against the whole command on a word boundary, so{" "}
+              <code>ls</code> does not allow <code>lsof</code>. Any command
+              containing a pipe, a semicolon, a backtick or a redirect is never
+              treated as allowlisted, however it starts — a chained command is a
+              new command.
+            </p>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.webAccess}
+                onChange={(e) =>
+                  setValues({ ...values, webAccess: e.target.checked })
+                }
+              />{" "}
+              Read public web pages
+            </label>
+            <div className="form-grid">
+              <label>
+                Page fetching
+                <select
+                  value={values.pageFetcher}
+                  onChange={(e) =>
+                    setValues({
+                      ...values,
+                      pageFetcher: e.target.value as "direct" | "browserbase",
+                    })
+                  }
+                >
+                  <option value="direct">Direct from this machine</option>
+                  <option value="browserbase">
+                    Browserbase (proxy network, browser when needed)
+                  </option>
+                </select>
+              </label>
+              {field("browserbaseProject", "Browserbase project id (optional)")}
+            </div>
+            <label className="field">
+              <span>
+                Browserbase API key{" "}
+                {data.keys.browserbase ? "— saved" : "— not set"}
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  data.keys.browserbase
+                    ? "Saved. Type to replace."
+                    : "bb_live_… — from browserbase.com settings"
+                }
+                value={keys.browserbase ?? ""}
+                onChange={(e) =>
+                  setKeys({ ...keys, browserbase: e.target.value })
+                }
+              />
+            </label>
+            <p className="muted small">
+              With Browserbase, every page the model reads goes through
+              Browserbase&rsquo;s servers: first its Fetch API, which returns
+              the page as markdown through a proxy network, then a real browser
+              session when a site blocks the fetch or renders nothing without
+              JavaScript. Sessions are released as soon as the page is read. The
+              same rule as search applies: a turn holding private memory does
+              not fetch at all.
+            </p>
+            <label className="field">
+              <span>
+                Brave Search API key {data.keys.brave ? "— saved" : "— not set"}
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  data.keys.brave
+                    ? "Saved. Type to replace."
+                    : "BSA… — enables web_search"
+                }
+                value={keys.brave ?? ""}
+                onChange={(e) => setKeys({ ...keys, brave: e.target.value })}
+              />
+            </label>
+            <p className="muted small">
+              Without this, pages can be fetched but not found — the
+              orchestrator has to already know the address. There is no keyless
+              alternative: every general search engine answers an unattended
+              request with a CAPTCHA or a block. Brave&rsquo;s free tier is
+              2,000 queries a month at <code>brave.com/search/api</code>.
+              Queries are sent to Brave, so a turn holding private memory will
+              not search at all.
+            </p>
+          </section>
+        )}
+        {tab === "loop" && (
+          <>
+            <section className="card">
+              <h3>One loop</h3>
+              <p className="muted">
+                One model and one context carry each conversation from plan to
+                answer: ordinary turns use the deep tier too, so the model never
+                changes mid-session, the tool list stays stable for caching, and
+                a failed check is revised in the same context. Turn this off to
+                send ordinary turns to the cheaper quick tier and escalate only
+                when checks fail.
+              </p>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={values.singleLoop}
+                  onChange={(e) =>
+                    setValues({ ...values, singleLoop: e.target.checked })
+                  }
+                />{" "}
+                One model, one context per conversation
+              </label>
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={values.advisorMesh}
+                  onChange={(e) =>
+                    setValues({ ...values, advisorMesh: e.target.checked })
+                  }
+                />{" "}
+                Mesh the tiers: the worker model runs the loop and the deep
+                model advises inside the same request (Anthropic advisor tool,
+                beta)
+              </label>
+              <div className="form-grid">
+                {field("toolRounds", "Tool rounds per turn", "number")}
+                {field(
+                  "turnBudget",
+                  "Spend ceiling per turn ($, 0 = none)",
+                  "number",
+                )}
+              </div>
+            </section>
+            <section className="card">
+              <h3>Skills</h3>
+              <p className="muted">
+                Procedures you write as Markdown files with front matter (name,
+                description) in the skills folder of Asgard’s data directory, or
+                as nodes under /skills in memory. The model sees one line per
+                skill on every turn and opens the full text only when a task
+                calls for it.
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  void api
+                    .reloadSkills()
+                    .then((paths) =>
+                      setStatus(
+                        paths.length
+                          ? `Imported ${paths.length} skill${paths.length === 1 ? "" : "s"}.`
+                          : "Skills are up to date.",
+                      ),
+                    )
+                }
+              >
+                Reload skills from folder
+              </button>
+              {status && <p className="page-intro">{status}</p>}
+            </section>
+          </>
+        )}
+        {tab === "improve" && (
+          <section className="card">
+            <h3>Self-improvement</h3>
+            <p className="muted">
+              Asgard keeps a ledger of what it could not do: files it had to
+              skip, requests it could not satisfy, replies you flag. A coding
+              agent works each gap in an isolated copy of Asgard’s own code, the
+              test suite checks the result, and the change appears as a proposal
+              for you to approve. Nothing changes until you say so unless you
+              choose “apply when tests pass”.
+            </p>
+            <div className="form-grid">
+              <label>
+                Mode
+                <select
+                  value={values.selfImprove}
+                  onChange={(e) =>
+                    setValues({ ...values, selfImprove: e.target.value as any })
+                  }
+                >
+                  <option value="off">off — only log gaps</option>
+                  <option value="propose">propose — ask before applying</option>
+                  <option value="auto">auto — apply when tests pass</option>
+                </select>
+              </label>
+              {field("improveRunsPerDay", "Improvement runs per day", "number")}
+              {field("repoPath", "Asgard source folder (blank = this build)")}
+            </div>
+          </section>
+        )}
+        {tab === "loop" && (
+          <section className="card">
+            <h3>Subagents</h3>
+            <p className="muted">
+              Named roles the orchestrator can delegate to on a deep research
+              turn. Each runs in a fresh context holding only the task it was
+              given; a role marked for the council also takes part in a
+              brainstorm. A role is offered only when its provider has a key. A
+              chat you have locked drops every role that is not Claude;
+              otherwise every role takes part, and a non-Claude role is simply
+              refused private memory and told a reply was withheld. On ordinary
+              turns — no Deep research, no Meshing — Claude can still consult
+              one model per other vendor for an independent view before it
+              commits, and must say where that view agreed and where it did not.
+              It decides when a question is worth it, so simple questions cost
+              nothing extra.
+            </p>
+            <div
+              className={"council-summary" + (vendors.length > 1 ? " ok" : "")}
+            >
+              {seated.length < 2 ? (
+                <>
+                  <TriangleAlert size={14} />
+                  Not enough council seats are configured, so a council would
+                  seat the orchestrator against {seated[0]?.name ?? "itself"}.
+                  Add a key for another provider to get an independent view.
+                </>
+              ) : (
+                <>
+                  {vendors.length > 1 ? (
+                    <Check size={14} />
+                  ) : (
+                    <TriangleAlert size={14} />
+                  )}
+                  Council seats:{" "}
+                  {seated
+                    .slice(0, values.councilSeats)
+                    .map((r) => `${r.name} (${PROVIDER_LABEL[r.provider]})`)
+                    .join(" + ")}
+                  {vendors.length > 1
+                    ? ` — ${vendors.length} vendors`
+                    : " — one vendor only; agreement here is one model agreeing with itself"}
+                </>
+              )}
+            </div>
+            {values.roles.map((role, i) => (
+              <div className="role-card" key={i}>
+                <div className="role-head">
                   <input
-                    type="checkbox"
-                    checked={role.council}
+                    className="role-name"
+                    value={role.name}
                     onChange={(e) =>
                       setValues({
                         ...values,
                         roles: values.roles.map((r, j) =>
-                          j === i ? { ...r, council: e.target.checked } : r,
+                          j === i ? { ...r, name: e.target.value } : r,
                         ),
                       })
                     }
                   />
-                  Council
-                </label>
-                <button
-                  aria-label={"Remove " + role.name}
-                  title="Remove role"
-                  onClick={() =>
-                    setValues({
-                      ...values,
-                      roles: values.roles.filter((_, j) => j !== i),
-                    })
-                  }
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
-              <div className="form-grid">
-                {(
-                  [
-                    ["provider", "Provider", PROVIDERS],
-                    ["effort", "Effort", ["low", "medium", "high", "max"]],
-                    ["context", "Context", ["isolated", "brief"]],
-                    ["tools", "Tools", ["none", "read"]],
-                  ] as const
-                ).map(([field, label, options]) => (
-                  <label key={field}>
-                    {label}
-                    <select
-                      value={role[field]}
+                  <code>{role.id}</code>
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={role.council}
                       onChange={(e) =>
                         setValues({
                           ...values,
                           roles: values.roles.map((r, j) =>
-                            j === i ? { ...r, [field]: e.target.value } : r,
+                            j === i ? { ...r, council: e.target.checked } : r,
                           ),
                         })
                       }
-                    >
-                      {options.map((o) => (
-                        <option key={o} value={o}>
-                          {field === "provider"
-                            ? PROVIDER_LABEL[o as Provider]
-                            : o}
-                        </option>
-                      ))}
-                    </select>
+                    />
+                    Council
                   </label>
-                ))}
-                <label>
-                  Model <small>blank = provider default</small>
-                  <input
-                    value={role.model}
-                    placeholder={
-                      role.provider === "claude"
-                        ? values.anthropicWorkerModel
-                        : "provider default"
-                    }
-                    onChange={(e) =>
+                  <button
+                    aria-label={"Remove " + role.name}
+                    title="Remove role"
+                    onClick={() =>
                       setValues({
                         ...values,
-                        roles: values.roles.map((r, j) =>
-                          j === i ? { ...r, model: e.target.value } : r,
-                        ),
+                        roles: values.roles.filter((_, j) => j !== i),
                       })
                     }
-                  />
-                </label>
-                <label>
-                  Max output tokens
-                  <input
-                    type="number"
-                    value={role.maxTokens}
-                    onChange={(e) =>
-                      setValues({
-                        ...values,
-                        roles: values.roles.map((r, j) =>
-                          j === i
-                            ? { ...r, maxTokens: Number(e.target.value) }
-                            : r,
-                        ),
-                      })
-                    }
-                  />
-                </label>
-              </div>
-              <label>
-                Purpose <small>the orchestrator reads this when choosing</small>
-                <textarea
-                  rows={2}
-                  value={role.purpose}
-                  onChange={(e) =>
-                    setValues({
-                      ...values,
-                      roles: values.roles.map((r, j) =>
-                        j === i ? { ...r, purpose: e.target.value } : r,
-                      ),
-                    })
-                  }
-                />
-              </label>
-            </div>
-          ))}
-          <div className="form-grid">
-            {field("councilSeats", "Council seats", "number")}
-            {field("councilRounds", "Council exchange rounds", "number")}
-          </div>
-          <button
-            className="ghost"
-            disabled={values.roles.length >= 8}
-            onClick={() =>
-              setValues({
-                ...values,
-                roles: [
-                  ...values.roles,
-                  {
-                    id: "role-" + (values.roles.length + 1),
-                    name: "New role",
-                    purpose: "Describe when the orchestrator should use this.",
-                    provider: "claude",
-                    model: "",
-                    effort: "medium",
-                    context: "isolated",
-                    tools: "none",
-                    maxTokens: 4096,
-                    council: false,
-                  },
-                ],
-              })
-            }
-          >
-            <Plus size={14} /> Add role
-          </button>
-        </section>
-        <section className="card">
-          <h3>Cost estimates</h3>
-          <p className="muted">
-            USD per million tokens. Claude ships with its published rates; enter
-            your own for the rest. Zero means unconfigured, not free.
-          </p>
-          {PROVIDER_CARDS.flatMap((card) =>
-            (
-              card.prices ?? [[card.priceField, PROVIDER_LABEL[card.provider]]]
-            ).map(([key, label]) => (
-              <div key={key}>
-                <h4>
-                  {card.prices
-                    ? PROVIDER_LABEL[card.provider] + " · " + label
-                    : label}
-                </h4>
-                <div className="form-grid four">
-                  {(["input", "cached", "cacheWrite", "output"] as const).map(
-                    (name) => (
-                      <label key={name}>
-                        {
-                          {
-                            input: "Input",
-                            cached: "Cache read",
-                            cacheWrite: "Cache write",
-                            output: "Output",
-                          }[name]
-                        }
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={(values[key as keyof Settings] as any)[name]}
-                          onChange={(e) =>
-                            setValues({
-                              ...values,
-                              [key]: {
-                                ...(values[key as keyof Settings] as any),
-                                [name]: Number(e.target.value),
-                              },
-                            })
-                          }
-                        />
-                      </label>
-                    ),
-                  )}
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
+                <div className="form-grid">
+                  {(
+                    [
+                      ["provider", "Provider", PROVIDERS],
+                      ["effort", "Effort", ["low", "medium", "high", "max"]],
+                      ["context", "Context", ["isolated", "brief"]],
+                      ["tools", "Tools", ["none", "read", "research"]],
+                    ] as const
+                  ).map(([field, label, options]) => (
+                    <label key={field}>
+                      {label}
+                      <select
+                        value={role[field]}
+                        onChange={(e) =>
+                          setValues({
+                            ...values,
+                            roles: values.roles.map((r, j) =>
+                              j === i ? { ...r, [field]: e.target.value } : r,
+                            ),
+                          })
+                        }
+                      >
+                        {options.map((o) => (
+                          <option key={o} value={o}>
+                            {field === "provider"
+                              ? PROVIDER_LABEL[o as Provider]
+                              : o}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                  <label>
+                    Model <small>blank = provider default</small>
+                    <input
+                      value={role.model}
+                      placeholder={
+                        role.provider === "claude"
+                          ? values.anthropicWorkerModel
+                          : "provider default"
+                      }
+                      onChange={(e) =>
+                        setValues({
+                          ...values,
+                          roles: values.roles.map((r, j) =>
+                            j === i ? { ...r, model: e.target.value } : r,
+                          ),
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Max output tokens
+                    <input
+                      type="number"
+                      value={role.maxTokens}
+                      onChange={(e) =>
+                        setValues({
+                          ...values,
+                          roles: values.roles.map((r, j) =>
+                            j === i
+                              ? { ...r, maxTokens: Number(e.target.value) }
+                              : r,
+                          ),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <label>
+                  Purpose{" "}
+                  <small>the orchestrator reads this when choosing</small>
+                  <textarea
+                    rows={2}
+                    value={role.purpose}
+                    onChange={(e) =>
+                      setValues({
+                        ...values,
+                        roles: values.roles.map((r, j) =>
+                          j === i ? { ...r, purpose: e.target.value } : r,
+                        ),
+                      })
+                    }
+                  />
+                </label>
               </div>
-            )),
-          )}
-        </section>
+            ))}
+            <div className="form-grid">
+              {field("councilSeats", "Council seats", "number")}
+              {field("councilRounds", "Council exchange rounds", "number")}
+            </div>
+            <button
+              className="ghost"
+              disabled={values.roles.length >= 8}
+              onClick={() =>
+                setValues({
+                  ...values,
+                  roles: [
+                    ...values.roles,
+                    {
+                      id: "role-" + (values.roles.length + 1),
+                      name: "New role",
+                      purpose:
+                        "Describe when the orchestrator should use this.",
+                      provider: "claude",
+                      model: "",
+                      effort: "medium",
+                      context: "isolated",
+                      tools: "none",
+                      maxTokens: 4096,
+                      council: false,
+                    },
+                  ],
+                })
+              }
+            >
+              <Plus size={14} /> Add role
+            </button>
+          </section>
+        )}
+        {tab === "models" && (
+          <section className="card">
+            <h3>Cost estimates</h3>
+            <p className="muted">
+              USD per million tokens. Claude ships with its published rates;
+              enter your own for the rest. Zero means unconfigured, not free.
+            </p>
+            {PROVIDER_CARDS.flatMap((card) =>
+              (
+                card.prices ?? [
+                  [card.priceField, PROVIDER_LABEL[card.provider]],
+                ]
+              ).map(([key, label]) => (
+                <div key={key}>
+                  <h4>
+                    {card.prices
+                      ? PROVIDER_LABEL[card.provider] + " · " + label
+                      : label}
+                  </h4>
+                  <div className="form-grid four">
+                    {(["input", "cached", "cacheWrite", "output"] as const).map(
+                      (name) => (
+                        <label key={name}>
+                          {
+                            {
+                              input: "Input",
+                              cached: "Cache read",
+                              cacheWrite: "Cache write",
+                              output: "Output",
+                            }[name]
+                          }
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={(values[key as keyof Settings] as any)[name]}
+                            onChange={(e) =>
+                              setValues({
+                                ...values,
+                                [key]: {
+                                  ...(values[key as keyof Settings] as any),
+                                  [name]: Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                      ),
+                    )}
+                  </div>
+                </div>
+              )),
+            )}
+          </section>
+        )}
         <div className="save-settings">
           <p className="muted small">
             Requests go to the configured endpoints. Verify custom URLs before
@@ -2267,6 +2838,8 @@ function SettingsView({
                   openai: keys.openai || undefined,
                   deepseek: keys.deepseek || undefined,
                   gemini: keys.gemini || undefined,
+                  brave: keys.brave || undefined,
+                  browserbase: keys.browserbase || undefined,
                 });
                 setKeys({});
                 await refresh();

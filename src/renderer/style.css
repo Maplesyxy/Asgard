@@ -395,10 +395,27 @@ main {
   font-weight: 400;
   color: var(--muted);
 }
-.private-pill {
+/* A control, not a label: it is the only way to lock or unlock a chat. */
+.private-pill.on {
   background: var(--accent-soft);
   border-color: var(--accent-line);
   color: var(--accent-ink);
+}
+.private-pill.off {
+  background: transparent;
+  color: var(--muted);
+}
+button.private-pill {
+  cursor: pointer;
+  font-family: inherit;
+}
+button.private-pill:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+button.private-pill:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .top-actions {
   display: flex;
@@ -1211,6 +1228,30 @@ main {
   font-size: 12px;
   color: var(--ink-2);
 }
+.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.settings-tabs button {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.settings-tabs button:hover {
+  color: var(--ink-2);
+}
+.settings-tabs button.on {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line-soft);
+}
 .card {
   display: flex;
   flex-direction: column;
@@ -1709,4 +1750,41 @@ td small {
   border-color: var(--primary);
   background: var(--surface-2);
   color: var(--ink);
+}
+.sub-switches {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px 0 8px;
+  margin-left: 2px;
+  border-left: 1px solid var(--line);
+}
+.sub-switches .checkbox {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.auto-turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+}
+/* The composer row gains and loses chips with the switches, so it wraps to a
+   second line rather than squeezing words onto two lines inside a button. */
+.composer-bar {
+  align-items: flex-end;
+}
+.composer-left {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.composer-left > *,
+.sub-switches .checkbox {
+  white-space: nowrap;
+  flex: none;
 }

@@ -6,7 +6,7 @@ await build({
   bundle: true,
   platform: "node",
   format: "cjs",
-  external: ["better-sqlite3"],
+  external: ["better-sqlite3", "playwright-core"],
 });
 const result = spawnSync(
   "node_modules/.bin/electron",

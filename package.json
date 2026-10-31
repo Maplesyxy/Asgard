@@ -1,6 +1,6 @@
 {
   "name": "asgard",
-  "version": "2026.10.15",
+  "version": "2026.10.21",
   "description": "A local home for Astro and its living memory tree",
   "author": "Asgard",
   "private": true,
@@ -21,6 +21,7 @@
     "better-sqlite3": "^12.11.1",
     "lucide-react": "^0.468.0",
     "openai": "^6.0.0",
+    "playwright-core": "^1.58.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^9.1.0",
