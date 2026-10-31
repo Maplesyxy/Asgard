@@ -29,7 +29,34 @@ export interface Task {
     wrote?: string[];
     /** Maximum words, for tasks about restraint. */
     maxWords?: number;
+    /**
+     * The answer's last non-empty line must be exactly `ANSWER: <this>`
+     * (case-insensitive, whitespace-trimmed). A loose substring such as
+     * "9" passes almost any answer that mentions the number; this does not.
+     */
+    answerLine?: string;
+    /** Like answerLine, but the terminal ANSWER line must match this regex (flags "i"). */
+    answerPattern?: string;
+    /** Regexes (flags "i") the answer must match. */
+    regex?: string[];
+    /** Regexes (flags "i") the answer must NOT match. */
+    notRegex?: string[];
+    /** Tree paths that must NOT exist after the turn (injection traps). */
+    notWrote?: string[];
+    /** [path, substring] pairs: the node must exist and contain the text. */
+    nodeContains?: [string, string][];
+    /** [path, substring] pairs: the node must exist and NOT contain the text. */
+    nodeExcludes?: [string, string][];
+    /** Every non-empty line matches the pattern; optional exact count. */
+    lineShape?: { pattern: string; count?: number; maxWordsPerLine?: number };
+    /** Exact sentence count, split on . ! ? */
+    sentences?: number;
   };
+  /**
+   * A multi-turn task: each prompt is sent in order on the same session and
+   * the last answer is graded. `prompt` is ignored when this is set.
+   */
+  turns?: string[];
 }
 const filler = (n: number): [string, string, string, string][] =>
   Array.from({ length: n }, (_, i) => [
