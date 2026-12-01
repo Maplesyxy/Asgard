@@ -1822,22 +1822,118 @@ td small {
   display: flex;
   gap: 2px;
 }
-.code-block.clamped pre {
-  max-height: 300px;
-  overflow: hidden;
-  mask-image: linear-gradient(#000 70%, transparent);
-}
-.code-more {
+/* A block worth a panel is a card in the conversation: the whole of it opens. */
+.art-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  justify-content: center;
+  margin: 0 0 14px;
   padding: 8px;
-  border-top: 1px solid var(--line-soft);
-  border-radius: 0;
-  font-size: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    transform 0.16s cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 0.16s,
+    border-color 0.16s;
 }
+.art-card:hover {
+  border-color: var(--line);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-lift);
+}
+.art-card:active {
+  transform: scale(0.99);
+}
+.art-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.art-thumb {
+  position: relative;
+  flex: none;
+  width: 104px;
+  height: 66px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--input-bg);
+}
+.art-thumb > * {
+  transform-origin: 0 0;
+  transition: transform 0.3s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.art-thumb pre {
+  margin: 0;
+  padding: 6px;
+  border: 0;
+  background: none;
+  font-size: 4.2px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  white-space: pre;
+  overflow: hidden;
+}
+.art-card:hover .art-thumb pre {
+  transform: scale(1.06);
+}
+.art-card.writing .art-thumb pre {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+.art-thumb iframe {
+  width: 416px;
+  height: 264px;
+  border: 0;
+  background: #fff;
+  pointer-events: none;
+  transform: scale(0.25);
+}
+.art-card:hover .art-thumb iframe {
+  transform: scale(0.265);
+}
+.art-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.art-meta b {
+  overflow: hidden;
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.art-meta i {
+  font-size: 12px;
+  font-style: normal;
+  color: var(--muted);
+}
+.art-go {
+  display: flex;
+  padding-right: 8px;
+  color: var(--faint);
+  transition:
+    transform 0.16s cubic-bezier(0.23, 1, 0.32, 1),
+    color 0.16s;
+}
+.art-card:hover .art-go {
+  color: var(--accent);
+  transform: translateX(3px);
+}
+.art-card.writing .art-go {
+  visibility: hidden;
+}
+/* Notes a reply saved: several are one count that fans out. */
 .artifact-chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin: 2px 0 10px;
 }
@@ -1848,74 +1944,173 @@ td small {
   border-radius: 8px;
   font-size: 12px;
 }
+.artifact-chips .count {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.artifact-chips .fan {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-8px) scale(0.95);
+  transition:
+    opacity 0.18s,
+    transform 0.22s cubic-bezier(0.23, 1, 0.32, 1);
+}
+.artifact-chips.out .fan {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+.artifact-chips .fan:nth-child(3) {
+  transition-delay: 0.05s;
+}
+.artifact-chips .fan:nth-child(4) {
+  transition-delay: 0.1s;
+}
+.artifact-chips .fan:nth-child(n + 5) {
+  transition-delay: 0.15s;
+}
 .artifact-panel {
-  width: min(46vw, 720px);
-  min-width: 380px;
+  position: relative;
   display: flex;
-  flex-direction: column;
+  width: min(46vw, 720px);
+  min-width: 320px;
+  min-height: 0;
   background: var(--surface);
   border-left: 1px solid var(--line-soft);
-  min-height: 0;
+  animation: artifact-in 0.26s cubic-bezier(0.23, 1, 0.32, 1);
 }
-.artifact-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  padding: 8px 8px 0;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line-soft);
+@keyframes artifact-in {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
 }
-.artifact-tab {
+.artifact-panel.sizing {
+  user-select: none;
+}
+.artifact-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  z-index: 8;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.artifact-grip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 4px;
+  height: 36px;
+  margin-top: -18px;
+  border-radius: 2px;
+  background: var(--line);
+  transition:
+    background 0.14s,
+    transform 0.14s;
+}
+.artifact-grip:hover::after,
+.artifact-panel.sizing .artifact-grip::after {
+  background: var(--accent);
+  transform: scaleY(1.25);
+}
+.artifact-snap {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  z-index: 7;
+  width: 1px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    var(--accent-line) 0 4px,
+    transparent 4px 8px
+  );
+}
+.artifact-snap.hit {
+  width: 2px;
+  background: var(--accent);
+}
+.artifact-snap b {
+  position: absolute;
+  top: 8px;
+  left: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+}
+.artifact-rail {
+  position: relative;
   display: flex;
+  flex: none;
+  flex-direction: column;
   align-items: center;
-  max-width: 200px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 8px 8px 0 0;
-  opacity: 0.65;
+  gap: 4px;
+  width: 44px;
+  padding: 8px 0;
+  overflow-y: auto;
+  background: var(--sunken);
+  border-right: 1px solid var(--line-soft);
 }
-.artifact-tab.on {
-  opacity: 1;
-  background: var(--input-bg);
-  border-color: var(--line-soft);
+.artifact-rail button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
 }
-.artifact-tab-name {
-  padding: 7px 4px 7px 10px;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.artifact-rail button.on {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
 }
-.artifact-tab-x {
-  padding: 4px;
-  margin-right: 4px;
+.artifact-rail-ink {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  height: 20px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  transition: transform 0.24s cubic-bezier(0.23, 1, 0.32, 1);
 }
-.artifact-hide {
-  margin-left: auto;
-  padding: 6px;
-  align-self: center;
+.artifact-col {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 .artifact-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 10px 8px 14px;
   border-bottom: 1px solid var(--line-soft);
   font-size: 12px;
 }
 .artifact-title {
   flex: 1;
   min-width: 0;
-  font-weight: 600;
-  white-space: nowrap;
   overflow: hidden;
+  font-weight: 600;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .artifact-switch {
   display: flex;
+  overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
-  overflow: hidden;
 }
 .artifact-switch button {
   padding: 4px 10px;
@@ -1925,12 +2120,47 @@ td small {
 .artifact-switch button.on {
   background: var(--sunken);
 }
-.artifact-bar > button {
-  gap: 5px;
-  padding: 4px 8px;
+.artifact-bar button.icon {
+  padding: 6px;
+}
+.artifact-bar button.icon.done {
+  color: var(--ok);
+}
+.artifact-more {
+  position: relative;
+  display: flex;
+}
+.artifact-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  transform-origin: top right;
+  animation: artifact-pop 0.14s cubic-bezier(0.23, 1, 0.32, 1);
+}
+@keyframes artifact-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+.artifact-menu button {
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 9px;
   font-size: 12px;
+  white-space: nowrap;
 }
 .artifact-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -1938,15 +2168,40 @@ td small {
 }
 .artifact-code {
   margin: 0;
-  padding: 14px 16px;
+  padding: 12px 0;
+  border: 0;
+  background: none;
 }
 .artifact-code code {
-  background: none;
-  border: 0;
   padding: 0;
+  border: 0;
+  background: none;
   font-size: 12.5px;
   line-height: 1.6;
   white-space: pre;
+}
+.artifact-code .ln {
+  display: block;
+  padding: 0 16px;
+  border-left: 2px solid transparent;
+  transition: background 0.25s;
+}
+.artifact-code .ln.chg {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.artifact-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 16px;
+  background: var(--accent);
+  animation: artifact-blink 1s steps(2) infinite;
+}
+@keyframes artifact-blink {
+  50% {
+    opacity: 0;
+  }
 }
 .artifact-doc {
   padding: 18px 22px;
@@ -1958,12 +2213,138 @@ td small {
   border: 0;
   background: #fff;
 }
+/* Code and preview at once, with a divider that drags. */
+.artifact-split {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.split-code {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--input-bg);
+}
+.split-view {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+}
+.artifact-split.drag .split-view {
+  pointer-events: none;
+}
+.split-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  display: grid;
+  width: 22px;
+  margin-left: -11px;
+  cursor: ew-resize;
+  place-items: center;
+  touch-action: none;
+}
+.split-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  width: 2px;
+  background: var(--accent);
+}
+.split-handle i {
+  position: relative;
+  display: grid;
+  width: 22px;
+  height: 34px;
+  border: 1px solid var(--accent);
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-style: normal;
+  place-items: center;
+}
+/* Earlier versions of a file. */
+.artifact-scrub {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface);
+  font-size: 12px;
+}
+.artifact-scrub .lbl {
+  min-width: 170px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.artifact-scrub .track {
+  position: relative;
+  flex: 1;
+  height: 24px;
+  cursor: pointer;
+  touch-action: none;
+}
+.artifact-scrub .track::before {
+  content: "";
+  position: absolute;
+  top: 11px;
+  right: 0;
+  left: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+}
+.artifact-scrub .stop {
+  position: absolute;
+  top: 8px;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+}
+.artifact-scrub .stop.past {
+  border-color: var(--accent);
+}
+.artifact-scrub .fill {
+  position: absolute;
+  top: 11px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--accent);
+  transform-origin: 0 0;
+}
+.artifact-scrub .knob {
+  position: absolute;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: var(--shadow-lift);
+  cursor: grab;
+}
+.artifact-scrub .track:not(.drag) .knob,
+.artifact-scrub .track:not(.drag) .fill {
+  transition:
+    left 0.2s cubic-bezier(0.23, 1, 0.32, 1),
+    transform 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+}
 .artifact-note {
   margin: 0;
   padding: 6px 12px;
   border-top: 1px solid var(--line-soft);
   font-size: 11px;
-  opacity: 0.6;
+  color: var(--muted);
 }
 .artifact-reopen {
   position: absolute;
@@ -1976,4 +2357,18 @@ td small {
   background: var(--surface);
   font-size: 12px;
   z-index: 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .artifact-panel,
+  .artifact-menu,
+  .artifact-caret {
+    animation: none;
+  }
+  .art-card,
+  .art-thumb > *,
+  .art-go,
+  .artifact-chips .fan,
+  .artifact-rail-ink {
+    transition: none;
+  }
 }

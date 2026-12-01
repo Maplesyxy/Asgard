@@ -665,6 +665,79 @@ app.whenReady().then(() => {
   handler("copyText", z.string().max(2_000_000), (text: string) => {
     clipboard.writeText(text);
   });
+  // Download from the side panel. The user picks the place in the system's
+  // own dialog and main writes that one file; the page never names a path.
+  handler(
+    "saveText",
+    z
+      .object({
+        name: z.string().min(1).max(200),
+        text: z.string().max(2_000_000),
+      })
+      .strict(),
+    async (file: { name: string; text: string }) => {
+      idle();
+      if (!win) return "";
+      const result = await dialog.showSaveDialog(win, {
+        defaultPath: file.name.replace(/[\\/:]/g, "_"),
+      });
+      if (result.canceled || !result.filePath) return "";
+      writeFileSync(result.filePath, file.text);
+      return result.filePath;
+    },
+  );
+  // Pop out from the side panel. What it shows is model output, so the window
+  // is held to what the panel's own frame is: no scripts, no preload, no
+  // navigation, no new windows, and a session of its own that refuses every
+  // request that is not the page itself, so a page cannot fetch anything.
+  handler(
+    "popOut",
+    z
+      .object({
+        title: z.string().max(200),
+        language: z.string().max(40),
+        code: z.string().max(1_500_000),
+      })
+      .strict(),
+    (item: { title: string; language: string; code: string }) => {
+      const escape = (text: string) =>
+        text.replace(
+          /[&<>]/g,
+          (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!,
+        );
+      const page =
+        item.language === "html"
+          ? item.code
+          : item.language === "svg"
+            ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${item.code}</body>`
+            : `<meta charset="utf-8"><title>${escape(item.title)}</title><pre style="margin:16px;font:13px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap">${escape(item.code)}</pre>`;
+      const quiet = session.fromPartition("asgard-popout");
+      quiet.webRequest.onBeforeRequest((details, done) =>
+        done({ cancel: !details.url.startsWith("data:") }),
+      );
+      quiet.setPermissionRequestHandler((_w, _p, cb) => cb(false));
+      quiet.setPermissionCheckHandler(() => false);
+      const popped = new BrowserWindow({
+        width: 900,
+        height: 700,
+        title: item.title || "Asgard",
+        webPreferences: {
+          javascript: false,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          webSecurity: true,
+          session: quiet,
+        },
+      });
+      popped.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      popped.webContents.on("will-navigate", (e) => e.preventDefault());
+      popped.webContents.on("will-attach-webview", (e) => e.preventDefault());
+      void popped.loadURL(
+        "data:text/html;charset=utf-8," + encodeURIComponent(page),
+      );
+    },
+  );
   handler(
     "releaseAttachments",
     z.array(z.string().uuid()).max(200),

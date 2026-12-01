@@ -1,0 +1,36 @@
+# Side panel
+
+Verification status and last review: see [index.md](index.md). Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `SavedNotes`, `fences`), src/renderer/style.css, src/main/index.ts (the `saveText` and `popOut` handlers).
+
+## What it is
+
+Something a reply made that is worth looking at on its own opens beside the conversation: a code block of `ARTIFACT_LINES` lines or more, any HTML, SVG or Markdown block, and a note the reply saved to memory. Each conversation keeps its own open items, so switching chats switches the panel and coming back finds it as it was.
+
+The look and behaviour were chosen by the user on 2026-12-01 from a swipe deck of live demos, one decision per card. What was picked, and what it replaced:
+
+| Decision | Picked | Not picked |
+| --- | --- | --- |
+| How it opens | Beside the chat, which narrows | A sheet floating over the chat |
+| Width | Dragged from its left edge, catching at a third, half and two thirds of the window; double-click resets | Fixed |
+| Tabs | A rail of icons down the panel's left edge | Named tabs along the top |
+| In the conversation | A card with a small picture of the thing; the whole card opens it | The code with an Open button |
+| Header | Icons, with Download, Pop out and the close actions in a More menu | Buttons with words |
+| Earlier versions | A slider that marks the lines that changed | A version menu |
+| Code and preview | Both at once, with a divider that drags | A Preview/Code switch |
+| Saved notes | One count that fans out into chips | Every note as a chip |
+| Hiding | Gone, with a Reopen button | A strip of icons on the edge |
+| The one thing only Asgard does | The panel opens itself while a long block is being written | A line from the panel back to its reply |
+
+## How the parts work
+
+**Cards.** `CodeBlock` shows a short block as code with a Copy button, and anything worth a panel as a card. A page or drawing is pictured in a frame with an empty sandbox; code is pictured as its first lines.
+
+**Versions.** A block whose first line is a comment naming a file is that file. `fences` reads every reply in the conversation, and the blocks naming the same file are its versions, oldest first. The slider appears when there are two or more. A line counts as changed when the version before it has no identical line, which is crude (a moved line is not marked, a repeated one may be missed) and cheap.
+
+**Opening itself.** While a reply streams, `fences` is run over the text so far, including a block that is not closed yet. When a block passes `ARTIFACT_LINES` it is opened once, under an id made from its position in the reply, and filled in as lines arrive. Closing it while it is being written keeps it closed. When the reply ends those tabs take the ids their blocks have in the stored conversation, so opening the card finds the same tab.
+
+**Model output stays untrusted.** The preview frame has an empty sandbox: no scripts, forms or navigation. The pop-out window is held to the same: scripts are off, there is no preload, navigation and new windows are refused, and it runs in a session of its own that cancels every request that is not the page itself, so a page cannot fetch anything. Download writes one file, to the place the user picks in the system's save dialog; the page never names a path.
+
+## What is not verified
+
+Driven in the built app on a scratch profile on 2026-12-01: cards, the rail, the version slider, the divider, notes, resizing with its catches, the More menu, hiding and reopening, and that a script in a previewed page does not run. Not driven: the panel opening itself during a real streamed reply, Download through the system dialog, and the pop-out window. None of it has automated tests; the renderer has none beyond the smoke boot.

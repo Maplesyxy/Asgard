@@ -50,7 +50,7 @@ What the scan cannot see is a paragraph that describes behaviour which changed w
 
 ### Pull requests
 
-With `docGardenPr` on (Settings > Self-improvement, off by default; added 2026-12-01 at the user's request), a docs change is also pushed to the `origin` remote as a branch named `docs/garden-` plus the gap id, and a pull request is opened with the GitHub CLI (`ghOpenPr`). It is extra to the in-app proposal, never instead of it: whatever happens to the push, the gap ends `proposed` and its summary carries one line saying either the pull request's address or why there is none.
+With `docGardenPr` on (Settings > Self-improvement, off by default; added 2026-12-01 at the user's request), a docs change is also pushed to the `origin` remote as a branch named "docs/garden-" plus the gap id, and a pull request is opened with the GitHub CLI (`ghOpenPr`). It is extra to the in-app proposal, never instead of it: whatever happens to the push, the gap ends `proposed` and its summary carries one line saying either the pull request's address or why there is none.
 
 The branch is cut from the remote's default branch as last fetched, and the docs diff is applied on top (`Improver.docsPr`). It is not cut from the checkout. The checkout's HEAD and the run's baseline snapshot can both hold work that has not been pushed, and a docs pull request must not be what publishes it. The cost is that a change which does not apply to what GitHub has is not pushed at all, with the reason given: push the branch first. A test pushes to a real bare repository and asserts the pushed branch differs from the remote's default branch by the one doc and does not contain an unpushed commit.
 

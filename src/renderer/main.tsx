@@ -9,15 +9,21 @@ import { createRoot } from "react-dom/client";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  AppWindow,
   Archive,
+  ArrowRight,
   ArrowUp,
   BarChart3,
+  Bookmark,
   Brain,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronsDown,
+  Code,
   Copy,
+  Download,
+  ExternalLink,
   FileText,
   FileType2,
   Flag,
@@ -29,6 +35,7 @@ import {
   LockKeyholeOpen,
   Monitor,
   Moon,
+  MoreHorizontal,
   Network,
   PanelRight,
   PanelRightClose,
@@ -158,19 +165,60 @@ interface Artifact {
   title: string;
   language: string;
   code: string;
+  /** The block named its own file, so other versions of it can be found. */
+  named?: boolean;
 }
+type ArtifactKind = "code" | "html" | "svg" | "doc" | "note";
 const PREVIEWABLE = new Set(["html", "svg", "markdown", "md"]);
 /** A code block this long, or one that can be previewed, is offered a panel. */
 const ARTIFACT_LINES = 12;
+const EXTENSION: Record<string, string> = {
+  python: "py",
+  py: "py",
+  javascript: "js",
+  js: "js",
+  typescript: "ts",
+  ts: "ts",
+  tsx: "tsx",
+  jsx: "jsx",
+  json: "json",
+  bash: "sh",
+  sh: "sh",
+  css: "css",
+  html: "html",
+  svg: "svg",
+  markdown: "md",
+  md: "md",
+  sql: "sql",
+  yaml: "yaml",
+  rust: "rs",
+  go: "go",
+  c: "c",
+  cpp: "cpp",
+  java: "java",
+};
 function hashOf(text: string) {
   let h = 5381;
   for (let i = 0; i < text.length; i++)
     h = ((h << 5) + h + text.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);
 }
+function kindOf(a: Pick<Artifact, "id" | "language">): ArtifactKind {
+  if (a.id.startsWith("node:")) return "note";
+  if (a.language === "html") return "html";
+  if (a.language === "svg") return "svg";
+  if (a.language === "markdown" || a.language === "md") return "doc";
+  return "code";
+}
+const ARTIFACT_ICON = {
+  code: Code,
+  html: AppWindow,
+  svg: ImageIcon,
+  doc: FileText,
+  note: Bookmark,
+};
 function artifactOf(language: string, code: string): Artifact {
   const lang = language.toLowerCase();
-  const lines = code.split("\n").length;
   // A file name on the first line, the way models label a block.
   const named =
     /^\s*(?:\/\/|#|<!--|\/\*|--)\s*([\w./-]+\.[A-Za-z0-9]{1,6})\b/.exec(
@@ -183,13 +231,77 @@ function artifactOf(language: string, code: string): Artifact {
         ? "SVG drawing"
         : lang === "markdown" || lang === "md"
           ? "Document"
-          : (language || "Text") + ` · ${lines} lines`;
+          : language
+            ? language + " code"
+            : "Text";
   return {
     id: hashOf(lang + "\n" + code),
     title: named ?? kind,
     language: lang,
     code,
+    named: !!named,
   };
+}
+/** What a download of this is called. */
+function fileNameOf(a: Artifact) {
+  if (a.named) return a.title.split("/").at(-1)!;
+  const kind = kindOf(a);
+  const stem =
+    kind === "note"
+      ? a.title.replace(/[^\w.-]+/g, "-").slice(0, 60) || "note"
+      : kind === "html"
+        ? "page"
+        : kind === "svg"
+          ? "drawing"
+          : kind === "doc"
+            ? "document"
+            : "code";
+  return (
+    stem + "." + (kind === "note" ? "md" : (EXTENSION[a.language] ?? "txt"))
+  );
+}
+/** The page a preview frame shows. A drawing is centred on white. */
+function frameDoc(a: Pick<Artifact, "language" | "code">) {
+  return a.language === "svg"
+    ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${a.code}</body>`
+    : a.code;
+}
+/**
+ * The fenced blocks in a reply's text, in order. While a reply is still being
+ * written the last one may not be closed yet.
+ */
+function fences(text: string) {
+  const out: { language: string; code: string; closed: boolean }[] = [];
+  let open: { language: string; lines: string[]; mark: string } | null = null;
+  for (const line of text.split("\n")) {
+    const m = /^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)/.exec(line);
+    if (!open) {
+      if (m) open = { language: m[2], lines: [], mark: m[1] };
+      continue;
+    }
+    if (
+      m &&
+      m[1][0] === open.mark[0] &&
+      m[1].length >= open.mark.length &&
+      line.trim() === m[1]
+    ) {
+      out.push({
+        language: open.language,
+        code: open.lines.join("\n"),
+        closed: true,
+      });
+      open = null;
+      continue;
+    }
+    open.lines.push(line);
+  }
+  if (open)
+    out.push({
+      language: open.language,
+      code: open.lines.join("\n"),
+      closed: false,
+    });
+  return out;
 }
 /**
  * Set by the app to open something in the current conversation's side panel.
@@ -197,153 +309,548 @@ function artifactOf(language: string, code: string): Artifact {
  * rendered by the markdown layer, far from the app's state.
  */
 const sidePanel: { open: ((a: Artifact) => void) | null } = { open: null };
+/** True inside the reply that is still being written. */
+const Writing = React.createContext(false);
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, copy] = useCopy();
-  const lines = code.split("\n").length;
+  const writing = React.useContext(Writing);
+  const lines = code.split("\n");
   const worth =
-    lines >= ARTIFACT_LINES || PREVIEWABLE.has(language.toLowerCase());
-  const open = () => sidePanel.open?.(artifactOf(language, code));
-  return (
-    <div className={"code-block" + (worth && lines > 30 ? " clamped" : "")}>
-      <div className="code-head">
-        <span>{language || "text"}</span>
-        <span className="code-tools">
-          {worth && (
-            <button aria-label="Open in side panel" onClick={open}>
-              <PanelRight size={12} /> Open
+    lines.length >= ARTIFACT_LINES || PREVIEWABLE.has(language.toLowerCase());
+  if (!worth)
+    return (
+      <div className="code-block">
+        <div className="code-head">
+          <span>{language || "text"}</span>
+          <span className="code-tools">
+            <button aria-label="Copy code" onClick={() => copy(code)}>
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              {copied ? "Copied" : "Copy"}
             </button>
-          )}
-          <button aria-label="Copy code" onClick={() => copy(code)}>
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </span>
+          </span>
+        </div>
+        <pre>
+          <code>{code}</code>
+        </pre>
       </div>
-      <pre>
-        <code>{code}</code>
-      </pre>
-      {worth && lines > 30 && (
-        <button className="code-more" onClick={open}>
-          {lines} lines · open in side panel
-        </button>
-      )}
+    );
+  // Anything worth a panel is shown as a card: a small picture of it, its
+  // name, and the whole card opens it.
+  const a = artifactOf(language, code);
+  const kind = kindOf(a);
+  const open = () => sidePanel.open?.(a);
+  return (
+    <div
+      className={"art-card" + (writing ? " writing" : "")}
+      role="button"
+      tabIndex={0}
+      aria-label={`Open ${a.title} in the side panel`}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      }}
+    >
+      <span className="art-thumb" aria-hidden>
+        {!writing && (kind === "html" || kind === "svg") ? (
+          <iframe
+            tabIndex={-1}
+            title=""
+            sandbox=""
+            referrerPolicy="no-referrer"
+            srcDoc={frameDoc(a)}
+          />
+        ) : (
+          <pre>
+            {(writing ? lines.slice(-24) : lines.slice(0, 24)).join("\n")}
+          </pre>
+        )}
+      </span>
+      <span className="art-meta">
+        <b>{a.title}</b>
+        <i>
+          {writing ? "Writing" : language || "text"}, {lines.length}{" "}
+          {lines.length === 1 ? "line" : "lines"}
+        </i>
+      </span>
+      <span className="art-go">
+        <ArrowRight size={16} />
+      </span>
     </div>
   );
 }
+/** Notes a reply saved to memory: one of them is a chip, several are a count. */
+function SavedNotes({
+  paths,
+  onOpen,
+}: {
+  paths: string[];
+  onOpen: (path: string) => void;
+}) {
+  const [out, setOut] = useState(false);
+  const chip = (path: string, fan: boolean) => (
+    <button
+      key={path}
+      title={path}
+      className={fan ? "fan" : ""}
+      tabIndex={fan && !out ? -1 : 0}
+      onClick={() => onOpen(path)}
+    >
+      <Bookmark size={12} />
+      {path.split("/").at(-1)}
+    </button>
+  );
+  if (paths.length === 1)
+    return <div className="artifact-chips">{chip(paths[0], false)}</div>;
+  return (
+    <div className={"artifact-chips" + (out ? " out" : "")}>
+      <button
+        className="count"
+        aria-expanded={out}
+        onClick={() => setOut(!out)}
+      >
+        <Bookmark size={12} />
+        {paths.length} notes saved
+      </button>
+      {paths.map((p) => chip(p, true))}
+    </div>
+  );
+}
+const clamp = (n: number, lo: number, hi: number) =>
+  Math.max(lo, Math.min(hi, n));
+/** Earlier versions of a file, as stops on a line. */
+function VersionSlider({
+  count,
+  at,
+  changed,
+  onAt,
+}: {
+  count: number;
+  at: number;
+  changed: number;
+  onAt: (v: number) => void;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<number | null>(null);
+  const frac = drag ?? at / (count - 1);
+  const from = (x: number) => {
+    const r = track.current!.getBoundingClientRect();
+    return clamp((x - r.left) / r.width, 0, 1);
+  };
+  const move = (x: number) => {
+    const f = from(x);
+    setDrag(f);
+    const v = Math.round(f * (count - 1));
+    if (v !== at) onAt(v);
+  };
+  return (
+    <div className="artifact-scrub">
+      <span className="lbl">
+        Version {at + 1} of {count}
+        {at
+          ? `, ${changed} ${changed === 1 ? "line" : "lines"} changed`
+          : ", first draft"}
+      </span>
+      <div
+        ref={track}
+        className={"track" + (drag === null ? "" : " drag")}
+        role="slider"
+        tabIndex={0}
+        aria-label="Version"
+        aria-valuemin={1}
+        aria-valuemax={count}
+        aria-valuenow={at + 1}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") onAt(Math.max(0, at - 1));
+          if (e.key === "ArrowRight") onAt(Math.min(count - 1, at + 1));
+        }}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          move(e.clientX);
+        }}
+        onPointerMove={(e) => drag !== null && move(e.clientX)}
+        onPointerUp={() => setDrag(null)}
+        onPointerCancel={() => setDrag(null)}
+      >
+        <i className="fill" style={{ transform: `scaleX(${frac})` }} />
+        {Array.from({ length: count }, (_, i) => (
+          <i
+            key={i}
+            className={"stop" + (i <= at ? " past" : "")}
+            style={{ left: `${(i / (count - 1)) * 100}%` }}
+          />
+        ))}
+        <i className="knob" style={{ left: `${frac * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+/** The widths the panel catches at while it is dragged. */
+const PANEL_SNAPS = [1 / 3, 1 / 2, 2 / 3];
+const PANEL_MIN = 320;
+/** Room always left for the conversation. */
+const CHAT_MIN = 420;
 /**
- * The side panel: one tab per thing opened in this conversation.
+ * The side panel: one icon per thing opened in this conversation, down its
+ * left edge.
  *
  * A page or drawing is shown rendered, in a frame with every capability
  * switched off -- no scripts, no forms, no navigation -- because it is model
- * output and is treated as such. The source is always one click away.
+ * output and is treated as such. Its source is beside it, behind a divider
+ * that drags.
  */
 function ArtifactPanel({
   tabs,
   activeId,
+  versions,
+  writing,
+  width,
+  onWidth,
   onSelect,
   onCloseTab,
+  onCloseOthers,
   onClose,
 }: {
   tabs: Artifact[];
   activeId: string;
+  /** Every version of the current file in this conversation, oldest first. */
+  versions: string[];
+  /** The current item is still being written. */
+  writing: boolean;
+  width: number | null;
+  onWidth: (w: number | null) => void;
   onSelect: (id: string) => void;
   onCloseTab: (id: string) => void;
+  onCloseOthers: (id: string) => void;
   onClose: () => void;
 }) {
-  const current = tabs.find((t) => t.id === activeId) ?? tabs[0];
-  const canPreview = PREVIEWABLE.has(current.language);
-  const [showSource, setShowSource] = useState<Record<string, boolean>>({});
+  const at = Math.max(
+    0,
+    tabs.findIndex((t) => t.id === activeId),
+  );
+  const current = tabs[at];
+  const kind = kindOf(current);
+  const [verAt, setVerAt] = useState<Record<string, number>>({});
+  const [docSource, setDocSource] = useState<Record<string, boolean>>({});
+  const [split, setSplit] = useState(50);
+  const [splitting, setSplitting] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [said, setSaid] = useState("");
+  const [guides, setGuides] = useState<
+    { x: number; hit: boolean; label: string }[] | null
+  >(null);
   const [copied, copy] = useCopy();
-  const source = !canPreview || showSource[current.id];
-  const isDoc = current.language === "markdown" || current.language === "md";
-  return (
-    <aside className="artifact-panel" aria-label="Side panel">
-      <div className="artifact-tabs" role="tablist">
-        {tabs.map((t) => (
-          <div
-            key={t.id}
-            role="tab"
-            aria-selected={t.id === current.id}
-            className={"artifact-tab" + (t.id === current.id ? " on" : "")}
+  const root = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const splitBox = useRef<HTMLDivElement>(null);
+  const many = !writing && versions.length > 1;
+  const found = versions.lastIndexOf(current.code);
+  const ver = many
+    ? clamp(
+        verAt[current.id] ?? (found < 0 ? versions.length - 1 : found),
+        0,
+        versions.length - 1,
+      )
+    : 0;
+  const code = many ? versions[ver] : current.code;
+  const lines = code.split("\n");
+  const before =
+    many && ver > 0 ? new Set(versions[ver - 1].split("\n")) : null;
+  const changed = before ? lines.filter((l) => !before.has(l)).length : 0;
+  const tell = (text: string) => {
+    setSaid(text);
+    setTimeout(() => setSaid((now) => (now === text ? "" : now)), 1800);
+  };
+  // While it is being written the newest line stays in view.
+  useEffect(() => {
+    if (writing && body.current)
+      body.current.scrollTop = body.current.scrollHeight;
+  }, [writing, code]);
+  // Moving along the versions brings the first changed line into view.
+  useEffect(() => {
+    if (many)
+      body.current
+        ?.querySelector(".ln.chg")
+        ?.scrollIntoView({ block: "center" });
+  }, [many, ver, current.id]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(false);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [menu]);
+  const resize = (e: React.PointerEvent) => {
+    const frame = root.current?.parentElement?.getBoundingClientRect();
+    const chat = root.current?.previousElementSibling?.getBoundingClientRect();
+    const mine = root.current?.getBoundingClientRect();
+    if (!frame || !chat || !mine) return;
+    // The conversation keeps its minimum whatever the window's width.
+    const most = Math.max(PANEL_MIN, mine.width + chat.width - CHAT_MIN);
+    const points = PANEL_SNAPS.map((f) => Math.round(frame.width * f)).filter(
+      (p) => p >= PANEL_MIN && p <= most,
+    );
+    let w = clamp(frame.right - e.clientX, PANEL_MIN, most);
+    let hit = -1;
+    points.forEach((p, i) => {
+      if (Math.abs(p - w) < 14) {
+        w = p;
+        hit = i;
+      }
+    });
+    setGuides(
+      points.map((p, i) => ({
+        x: frame.right - p,
+        hit: i === hit,
+        label:
+          p === Math.round(frame.width / 2)
+            ? "1/2"
+            : p < frame.width / 2
+              ? "1/3"
+              : "2/3",
+      })),
+    );
+    onWidth(w);
+  };
+  const source = (
+    <pre className="artifact-code">
+      <code>
+        {lines.map((l, i) => (
+          <span
+            key={i}
+            className={"ln" + (before && !before.has(l) ? " chg" : "")}
           >
+            {l || " "}
+          </span>
+        ))}
+        {writing && <i className="artifact-caret" />}
+      </code>
+    </pre>
+  );
+  const note = writing
+    ? `Writing, ${lines.length} lines`
+    : kind === "html"
+      ? "Shown without scripts."
+      : kind === "svg"
+        ? "SVG drawing"
+        : kind === "note"
+          ? "Saved to memory by a reply"
+          : kind === "doc"
+            ? "Document"
+            : `${current.language || "Text"}, ${lines.length} lines`;
+  return (
+    <aside
+      ref={root}
+      className={"artifact-panel" + (guides ? " sizing" : "")}
+      style={width ? { width } : undefined}
+      aria-label="Side panel"
+    >
+      <div
+        className="artifact-grip"
+        title="Drag to resize. Double-click to reset."
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          resize(e);
+        }}
+        onPointerMove={(e) => guides && resize(e)}
+        onPointerUp={() => setGuides(null)}
+        onPointerCancel={() => setGuides(null)}
+        onDoubleClick={() => onWidth(null)}
+      />
+      {guides?.map((g, i) => (
+        <i
+          key={i}
+          className={"artifact-snap" + (g.hit ? " hit" : "")}
+          style={{ left: g.x }}
+        >
+          <b>{g.label}</b>
+        </i>
+      ))}
+      <nav className="artifact-rail" role="tablist" aria-label="Open items">
+        <i
+          className="artifact-rail-ink"
+          style={{ transform: `translateY(${14 + at * 36}px)` }}
+        />
+        {tabs.map((t) => {
+          const Icon = ARTIFACT_ICON[kindOf(t)];
+          return (
             <button
-              className="artifact-tab-name"
+              key={t.id}
+              role="tab"
+              aria-selected={t.id === current.id}
+              aria-label={t.title}
+              title={t.title}
+              className={t.id === current.id ? "on" : ""}
               onClick={() => onSelect(t.id)}
             >
-              {t.title}
+              <Icon size={16} />
             </button>
+          );
+        })}
+      </nav>
+      <div className="artifact-col">
+        <div className="artifact-bar">
+          <span className="artifact-title">{current.title}</span>
+          {kind === "doc" && (
+            <span className="artifact-switch">
+              <button
+                className={!docSource[current.id] ? "on" : ""}
+                onClick={() =>
+                  setDocSource({ ...docSource, [current.id]: false })
+                }
+              >
+                Preview
+              </button>
+              <button
+                className={docSource[current.id] ? "on" : ""}
+                onClick={() =>
+                  setDocSource({ ...docSource, [current.id]: true })
+                }
+              >
+                Source
+              </button>
+            </span>
+          )}
+          <button
+            className={"icon" + (copied ? " done" : "")}
+            aria-label="Copy"
+            title="Copy"
+            onClick={() => {
+              copy(code);
+              tell("Copied " + current.title);
+            }}
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          <span className="artifact-more">
             <button
-              className="artifact-tab-x"
-              aria-label={"Close " + t.title}
-              onClick={() => onCloseTab(t.id)}
+              className="icon"
+              aria-label="More"
+              title="More"
+              aria-expanded={menu}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenu(!menu);
+              }}
             >
-              <X size={12} />
+              <MoreHorizontal size={14} />
             </button>
-          </div>
-        ))}
-        <button
-          className="artifact-hide"
-          aria-label="Hide side panel"
-          title="Hide side panel"
-          onClick={onClose}
-        >
-          <PanelRightClose size={15} />
-        </button>
-      </div>
-      <div className="artifact-bar">
-        <span className="artifact-title">{current.title}</span>
-        {canPreview && (
-          <span className="artifact-switch">
-            <button
-              className={!source ? "on" : ""}
-              onClick={() =>
-                setShowSource({ ...showSource, [current.id]: false })
-              }
-            >
-              Preview
-            </button>
-            <button
-              className={source ? "on" : ""}
-              onClick={() =>
-                setShowSource({ ...showSource, [current.id]: true })
-              }
-            >
-              Source
-            </button>
+            {menu && (
+              <span className="artifact-menu" role="menu">
+                <button
+                  role="menuitem"
+                  onClick={() =>
+                    void api
+                      .saveText({ name: fileNameOf(current), text: code })
+                      .then(
+                        (path) =>
+                          path && tell("Saved " + path.split("/").at(-1)),
+                      )
+                      .catch(() => tell("Could not save it."))
+                  }
+                >
+                  <Download size={13} /> Download
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() =>
+                    void api
+                      .popOut({
+                        title: current.title,
+                        language: kind === "note" ? "text" : current.language,
+                        code,
+                      })
+                      .catch(() => tell("Could not open a window."))
+                  }
+                >
+                  <ExternalLink size={13} /> Pop out to a window
+                </button>
+                <button role="menuitem" onClick={() => onCloseTab(current.id)}>
+                  <X size={13} /> Close this
+                </button>
+                {tabs.length > 1 && (
+                  <button
+                    role="menuitem"
+                    onClick={() => onCloseOthers(current.id)}
+                  >
+                    <X size={13} /> Close the others
+                  </button>
+                )}
+              </span>
+            )}
           </span>
-        )}
-        <button aria-label="Copy" onClick={() => copy(current.code)}>
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <div className="artifact-body">
-        {source ? (
-          <pre className="artifact-code">
-            <code>{current.code}</code>
-          </pre>
-        ) : isDoc ? (
-          <div className="artifact-doc">
-            <Markdown text={current.code} />
-          </div>
-        ) : (
-          <iframe
-            key={current.id}
-            className="artifact-frame"
-            title={current.title}
-            sandbox=""
-            referrerPolicy="no-referrer"
-            srcDoc={
-              current.language === "svg"
-                ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${current.code}</body>`
-                : current.code
-            }
+          <button
+            className="icon"
+            aria-label="Hide side panel"
+            title="Hide side panel"
+            onClick={onClose}
+          >
+            <PanelRightClose size={15} />
+          </button>
+        </div>
+        <div className="artifact-body" ref={body}>
+          {kind === "note" || (kind === "doc" && !docSource[current.id]) ? (
+            <div className="artifact-doc">
+              <Markdown text={code} />
+            </div>
+          ) : (kind === "html" || kind === "svg") && !writing ? (
+            <div
+              ref={splitBox}
+              className={"artifact-split" + (splitting ? " drag" : "")}
+            >
+              <div className="split-code" style={{ right: `${100 - split}%` }}>
+                {source}
+              </div>
+              <div className="split-view" style={{ left: `${split}%` }}>
+                <iframe
+                  key={current.id + ":" + ver}
+                  className="artifact-frame"
+                  title={current.title}
+                  sandbox=""
+                  referrerPolicy="no-referrer"
+                  srcDoc={frameDoc({ language: current.language, code })}
+                />
+              </div>
+              <div
+                className="split-handle"
+                role="separator"
+                aria-label="Drag to show more code or more preview"
+                style={{ left: `${split}%` }}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setSplitting(true);
+                }}
+                onPointerMove={(e) => {
+                  if (!splitting || !splitBox.current) return;
+                  const r = splitBox.current.getBoundingClientRect();
+                  setSplit(
+                    clamp(((e.clientX - r.left) / r.width) * 100, 8, 92),
+                  );
+                }}
+                onPointerUp={() => setSplitting(false)}
+                onPointerCancel={() => setSplitting(false)}
+                onDoubleClick={() => setSplit(50)}
+              >
+                <i>↔</i>
+              </div>
+            </div>
+          ) : (
+            source
+          )}
+        </div>
+        {many && (
+          <VersionSlider
+            count={versions.length}
+            at={ver}
+            changed={changed}
+            onAt={(v) => setVerAt({ ...verAt, [current.id]: v })}
           />
         )}
+        <p className="artifact-note" aria-live="polite">
+          {said || note}
+        </p>
       </div>
-      {canPreview && !source && !isDoc && (
-        <p className="artifact-note">Shown without scripts.</p>
-      )}
     </aside>
   );
 }
@@ -621,7 +1128,9 @@ function LiveTurn({ live }: { live: Live }) {
         </div>
       )}
       {live.text ? (
-        <Markdown text={live.text} />
+        <Writing.Provider value={true}>
+          <Markdown text={live.text} />
+        </Writing.Provider>
       ) : (
         <div className="skeleton">
           <span />
@@ -705,11 +1214,34 @@ function App() {
     Record<string, { tabs: Artifact[]; active: string; open: boolean }>
   >({});
   const panel = active ? panels[active] : undefined;
+  // The panel's width is the user's, kept across restarts. Null is the
+  // stylesheet's own width.
+  const [panelWidth, setPanelWidth] = useState<number | null>(() => {
+    const saved = Number(localStorage.getItem("asgard.panelWidth"));
+    return saved >= 320 ? saved : null;
+  });
+  const savePanelWidth = (w: number | null) => {
+    setPanelWidth(w);
+    if (w) localStorage.setItem("asgard.panelWidth", String(Math.round(w)));
+    else localStorage.removeItem("asgard.panelWidth");
+  };
   const openArtifact = useCallback(
     (a: Artifact) => {
       if (!active) return;
       setPanels((all) => {
         const cur = all[active] ?? { tabs: [], active: "", open: true };
+        // A block still being written already has a tab, under another id.
+        const writing = cur.tabs.find(
+          (t) =>
+            t.id.startsWith("live:") &&
+            t.language === a.language &&
+            t.code === a.code,
+        );
+        if (writing)
+          return {
+            ...all,
+            [active]: { ...cur, active: writing.id, open: true },
+          };
         const tabs = cur.tabs.some((t) => t.id === a.id)
           ? cur.tabs.map((t) => (t.id === a.id ? a : t))
           : [...cur.tabs, a].slice(-12);
@@ -740,6 +1272,88 @@ function App() {
   };
   const liveRef = useRef<Live | null>(null);
   liveRef.current = live;
+  // The panel opens itself while a reply is being written: once a block
+  // passes the length that earns a panel, it appears there and fills in as
+  // the lines arrive. Each block is opened this way once, so closing it
+  // while it is still being written keeps it closed.
+  const selfOpened = useRef(new Set<string>());
+  const liveText = live?.text ?? "";
+  const liveSession = live?.sessionId;
+  useEffect(() => {
+    if (!liveSession) {
+      // The reply is finished: its tabs take the ids its blocks now have in
+      // the conversation, so opening one of them again finds the same tab.
+      selfOpened.current.clear();
+      setPanels((all) => {
+        if (
+          !Object.values(all).some((p) =>
+            p.tabs.some((t) => t.id.startsWith("live:")),
+          )
+        )
+          return all;
+        const next: typeof all = {};
+        for (const [id, p] of Object.entries(all)) {
+          const renamed = new Map<string, string>();
+          const tabs: Artifact[] = [];
+          for (const t of p.tabs) {
+            const done = t.id.startsWith("live:")
+              ? artifactOf(t.language, t.code)
+              : t;
+            renamed.set(t.id, done.id);
+            if (!tabs.some((x) => x.id === done.id)) tabs.push(done);
+          }
+          next[id] = { ...p, tabs, active: renamed.get(p.active) ?? p.active };
+        }
+        return next;
+      });
+      return;
+    }
+    fences(liveText).forEach((block, i) => {
+      if (block.code.split("\n").length < ARTIFACT_LINES) return;
+      const id = `live:${liveSession}:${i}`;
+      const a = { ...artifactOf(block.language, block.code), id };
+      const first = !selfOpened.current.has(id);
+      selfOpened.current.add(id);
+      setPanels((all) => {
+        const cur = all[liveSession] ?? { tabs: [], active: "", open: false };
+        const had = cur.tabs.find((t) => t.id === id);
+        if (had)
+          return had.code === a.code
+            ? all
+            : {
+                ...all,
+                [liveSession]: {
+                  ...cur,
+                  tabs: cur.tabs.map((t) => (t.id === id ? a : t)),
+                },
+              };
+        if (!first) return all;
+        return {
+          ...all,
+          [liveSession]: {
+            tabs: [...cur.tabs, a].slice(-12),
+            active: id,
+            open: true,
+          },
+        };
+      });
+    });
+  }, [liveText, liveSession]);
+  // Every version of the file in the current tab, from the replies so far.
+  const currentTab = panel?.tabs.find((t) => t.id === panel.active);
+  const versions = useMemo(() => {
+    if (!session || !currentTab?.named) return [];
+    const found: string[] = [];
+    for (const m of session.messages) {
+      if (m.role !== "assistant") continue;
+      for (const block of fences(m.content)) {
+        const a = artifactOf(block.language, block.code);
+        if (a.named && a.title === currentTab.title && found.at(-1) !== a.code)
+          found.push(a.code);
+      }
+    }
+    return found.includes(currentTab.code) ? found : [];
+  }, [session, currentTab?.id, currentTab?.title, currentTab?.code]);
   async function refresh() {
     const data = await api.state();
     setState(data);
@@ -1537,18 +2151,10 @@ function App() {
                               ),
                             ].slice(0, 6);
                             return saved.length ? (
-                              <div className="artifact-chips">
-                                {saved.map((path) => (
-                                  <button
-                                    key={path}
-                                    title={path}
-                                    onClick={() => void openNode(path)}
-                                  >
-                                    <FileText size={12} />
-                                    {path.split("/").at(-1)}
-                                  </button>
-                                ))}
-                              </div>
+                              <SavedNotes
+                                paths={saved}
+                                onOpen={(path) => void openNode(path)}
+                              />
                             ) : null;
                           })()}
                           <div className="turn-foot">
@@ -1583,7 +2189,7 @@ function App() {
                       }))
                     }
                   >
-                    <PanelRight size={14} /> {panel.tabs.length}
+                    <PanelRight size={14} /> Reopen panel
                   </button>
                 )}
                 {!atBottom && (
@@ -1644,6 +2250,20 @@ function App() {
         <ArtifactPanel
           tabs={panel.tabs}
           activeId={panel.active}
+          versions={versions}
+          writing={!!live && (currentTab?.id.startsWith("live:") ?? false)}
+          width={panelWidth}
+          onWidth={savePanelWidth}
+          onCloseOthers={(id) =>
+            setPanels((all) => ({
+              ...all,
+              [active]: {
+                ...all[active],
+                tabs: all[active].tabs.filter((t) => t.id === id),
+                active: id,
+              },
+            }))
+          }
           onSelect={(id) =>
             setPanels((all) => ({
               ...all,

@@ -344,18 +344,18 @@ export const SettingsSchema = z
      */
     docGardenDays: z.number().int().min(0).max(90),
     /**
+     * Also push a doc-gardening change to the GitHub remote as a branch and
+     * open a pull request for it. Asked for each time, and only the docs
+     * change is pushed: never the checkout's own unpushed commits.
+     */
+    docGardenPr: z.boolean(),
+    /**
      * The free pool: the lowest catalog score a pooled model may have to serve
      * each tier. A request is never answered by a model under its floor --
      * when nothing at that strength has capacity the call fails and says so,
      * rather than a weaker model answering in its place.
      */
     poolFloor: z
-    /**
-     * Also push a doc-gardening change to the GitHub remote as a branch and
-     * open a pull request for it. Asked for each time, and only the docs
-     * change is pushed: never the checkout's own unpushed commits.
-     */
-    docGardenPr: z.boolean(),
       .object({
         deep: z.number().int().min(0).max(100),
         quick: z.number().int().min(0).max(100),
@@ -442,6 +442,7 @@ export const DEFAULT_SETTINGS: Settings = {
   repoPath: "",
   improveRunsPerDay: 3,
   docGardenDays: 7,
+  docGardenPr: false,
   compactWriter: "rules",
   poolFloor: { deep: 82, quick: 76, worker: 62 },
   poolAnonymous: true,
@@ -450,7 +451,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // they are $0.25 (a fortieth).
   anthropicPrice: { input: 10, cached: 0.25, cacheWrite: 12.5, output: 50 },
   anthropicQuickPrice: { input: 2, cached: 0.2, cacheWrite: 2.5, output: 10 },
-  docGardenPr: false,
   anthropicWorkerPrice: { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
   openaiPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
   deepseekPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
@@ -887,6 +887,7 @@ export interface ConsentRequest {
     | "run-after-web"
     | "run-command"
     | "improve-run"
+    | "push-docs"
     | "spend-turn"
     | "spend-day";
   /** What is being asked for, in a few words. */
@@ -895,7 +896,6 @@ export interface ConsentRequest {
   detail: string;
   /** What happens if this is refused. */
   ifDeclined: string;
-    | "push-docs"
   /** Money already spent, where the request is about cost. */
   spent?: number;
   limit?: number;
@@ -977,6 +977,20 @@ export interface API {
    * why the copy buttons silently did nothing.
    */
   copyText(text: string): Promise<void>;
+  /**
+   * Save text to a file the user picks in the system's save dialog. Resolves
+   * with the path, or an empty string if they cancelled.
+   */
+  saveText(file: { name: string; text: string }): Promise<string>;
+  /**
+   * Show something from the side panel in a window of its own. The window
+   * runs no scripts and loads nothing from the network.
+   */
+  popOut(item: {
+    title: string;
+    language: string;
+    code: string;
+  }): Promise<void>;
   /** Subscribe to streaming progress. Returns an unsubscribe function. */
   onStream(listener: (event: StreamEvent) => void): () => void;
 }
