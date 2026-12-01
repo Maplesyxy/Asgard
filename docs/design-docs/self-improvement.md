@@ -48,6 +48,16 @@ One thing is held by code rather than by the prompt: a `docs` run that changed a
 
 What the scan cannot see is a paragraph that describes behaviour which changed without naming anything that moved. The third kind of finding is the answer to that: it sends a reader back to the doc whenever the code under it has moved on, and the reader is the one who notices. `npm test` runs the first two kinds against the repository, so a dead path or name fails the suite the day it is introduced rather than waiting for the weekly pass.
 
+### Pull requests
+
+With `docGardenPr` on (Settings > Self-improvement, off by default; added 2026-12-01 at the user's request), a docs change is also pushed to the `origin` remote as a branch named `docs/garden-` plus the gap id, and a pull request is opened with the GitHub CLI (`ghOpenPr`). It is extra to the in-app proposal, never instead of it: whatever happens to the push, the gap ends `proposed` and its summary carries one line saying either the pull request's address or why there is none.
+
+The branch is cut from the remote's default branch as last fetched, and the docs diff is applied on top (`Improver.docsPr`). It is not cut from the checkout. The checkout's HEAD and the run's baseline snapshot can both hold work that has not been pushed, and a docs pull request must not be what publishes it. The cost is that a change which does not apply to what GitHub has is not pushed at all, with the reason given: push the branch first. A test pushes to a real bare repository and asserts the pushed branch differs from the remote's default branch by the one doc and does not contain an unpushed commit.
+
+Pushing leaves the machine, so it goes through the consent seam as its own kind, `push-docs`, asked every time and only once the diff is known to apply. No window means no push. The commit uses the user's git identity, not the improver's.
+
+Not exercised against GitHub: the test replaces the step that opens the pull request, so `gh pr create` itself has never run from here.
+
 ## Improvement trial
 
 An applied improvement is on trial for `TRIAL_MS` (ten minutes of the app staying up). The patch is kept in `<userData>/improve-trial.json`; `Improver.bootCheck()` runs at start-up, and a start that finds an earlier start under the same change with neither a clean quit nor a passed trial reverses the patch (`git apply -R`), marks the gap failed, rebuilds and tells the user. A change whose rebuild fails is reversed at once. A normal quit during the trial is neither a crash nor proof, so the trial carries on. Only for a checkout the app runs from: a packaged app keeps running its installed build, so its restarts say nothing about the change. What this cannot catch is a change that breaks the app before `bootCheck` runs; that needs a supervisor outside the process, which Asgard does not have.

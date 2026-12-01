@@ -1436,6 +1436,118 @@ test("a doc-gardening run is briefed to follow the code and may only change the 
   bad.store.close();
 });
 
+test("a doc-gardening pull request pushes the docs change alone, asks first, and stays a proposal either way", async () => {
+  const { repo, put, git } = docRepo();
+  const remote = mkdtempSync(join(tmpdir(), "asgard-remote-"));
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  git("config", "user.name", "t");
+  git("config", "user.email", "t@t");
+  git("remote", "add", "origin", remote);
+  // A doc that drifted, already on the remote.
+  put(
+    "docs/design-docs/thing.md",
+    "# Thing\n\nCode: src/main/thing.ts.\n\nSee `src/main/missing.ts`.\n",
+  );
+  git("add", "-A");
+  git("commit", "-q", "-m", "drifted doc");
+  git("push", "-q", "origin", "main");
+  git("remote", "set-head", "origin", "main");
+  // Work the user has committed but not pushed.
+  put("src/main/secret.ts", "export const UNPUSHED = 1;\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "unpushed work");
+  const fix = (cwd: string) =>
+    writeFileSync(
+      join(cwd, "docs/design-docs/thing.md"),
+      "# Thing\n\nCode: src/main/thing.ts.\n\nSee `src/main/thing.ts`.\n",
+    );
+  const remoteGit = (...a: string[]) =>
+    execFileSync("git", a, { cwd: remote, encoding: "utf8" });
+  const rig2 = (answer: boolean | null) => {
+    const store = new Store(":memory:");
+    const settings = new SettingsStore(store, secure);
+    settings.save(
+      { ...DEFAULT_SETTINGS, selfImprove: "propose", docGardenPr: true },
+      {},
+    );
+    const asked: string[] = [];
+    const opened: { base: string; branch: string; title: string }[] = [];
+    const improver = new Improver({
+      store,
+      settings,
+      repo: () => repo,
+      rebuild: null,
+      delayMs: 10 ** 9,
+      checks: [{ label: "tests", cmd: ["true"] }],
+      runner: async ({ cwd }) => {
+        fix(cwd);
+        return {
+          code: 0,
+          output: '{"summary":"Docs fixed.","files":[],"risk":"low"}',
+        };
+      },
+      ...(answer === null
+        ? {}
+        : {
+            consent: async (r) => {
+              asked.push(r.kind);
+              return answer;
+            },
+          }),
+      openPr: (pr) => {
+        opened.push(pr);
+        return "https://example.test/pr/1";
+      },
+    });
+    return { store, improver, asked, opened };
+  };
+  // Refused, and with no window to ask in: nothing leaves the machine.
+  for (const answer of [false, null]) {
+    const r = rig2(answer);
+    const gap = await r.improver.run(r.improver.garden().gapId!);
+    assert.equal(gap.status, "proposed");
+    assert.match(gap.summary, /No pull request: the push was not approved/);
+    assert.equal(r.opened.length, 0);
+    assert.equal(remoteGit("branch", "--list", "docs/*").trim(), "");
+    r.store.close();
+  }
+  // Approved: one branch, cut from what the remote already has.
+  const yes = rig2(true);
+  const gap = await yes.improver.run(yes.improver.garden().gapId!);
+  assert.equal(gap.status, "proposed", "still a proposal in the app");
+  assert.match(gap.summary, /Pull request: https:\/\/example\.test\/pr\/1/);
+  assert.deepEqual(yes.asked, ["push-docs"]);
+  assert.equal(yes.opened[0].base, "main");
+  const branch = yes.opened[0].branch;
+  assert.match(branch, /^docs\/garden-/);
+  assert.equal(
+    remoteGit("diff", "--name-only", "main", branch).trim(),
+    "docs/design-docs/thing.md",
+    "only the docs change is on the pushed branch",
+  );
+  assert.equal(
+    remoteGit("log", "--format=%s", `main..${branch}`).trim(),
+    yes.opened[0].title,
+    "one commit, and the unpushed one is not under it",
+  );
+  assert.throws(() => remoteGit("show", `${branch}:src/main/secret.ts`));
+  yes.store.close();
+  // A docs change that does not apply to what the remote has is not pushed.
+  remoteGit("update-ref", "-d", "refs/heads/" + branch);
+  put(
+    "docs/design-docs/thing.md",
+    "# Thing\n\nRewritten locally.\n\n`goneName`\n",
+  );
+  git("add", "-A");
+  git("commit", "-q", "-m", "local doc rewrite, unpushed");
+  const stale = rig2(true);
+  const staleGap = await stale.improver.run(stale.improver.garden().gapId!);
+  assert.equal(staleGap.status, "proposed");
+  assert.match(staleGap.summary, /does not apply to origin\/main/);
+  assert.equal(stale.asked.length, 0, "not asked when nothing would be pushed");
+  stale.store.close();
+});
+
 // --- what a turn loads without being asked ------------------------------------------
 import { contentWords, matchCount } from "../src/main/context";
 function projects() {

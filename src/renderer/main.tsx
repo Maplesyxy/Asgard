@@ -3004,6 +3004,17 @@ function SettingsView({
                 "Asgard source folder (blank = the folder this build was made from)",
               )}
             </div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.docGardenPr}
+                onChange={(e) =>
+                  setValues({ ...values, docGardenPr: e.target.checked })
+                }
+              />{" "}
+              Open a GitHub pull request for each doc-gardening change. Asgard
+              asks before every push, and pushes the docs change only.
+            </label>
           </section>
         )}
         {tab === "loop" && (

@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Gap, StreamEvent, ConsentRequest } from "../shared/types";
 import { SettingsStore } from "./settings";
@@ -95,7 +95,45 @@ export interface ImproverOptions {
     diff: string,
     checks: string,
   ) => Promise<{ ok: boolean; reason: string }>;
+  /**
+   * Open the pull request for a pushed docs branch and return its URL.
+   * Defaults to the GitHub CLI.
+   */
+  openPr?: (pr: {
+    cwd: string;
+    base: string;
+    branch: string;
+    title: string;
+    body: string;
+    env: NodeJS.ProcessEnv;
+  }) => string;
 }
+/** `gh pr create`, which prints the pull request's URL. */
+export const ghOpenPr: NonNullable<ImproverOptions["openPr"]> = (pr) => {
+  const r = spawnSync(
+    "gh",
+    [
+      "pr",
+      "create",
+      "--base",
+      pr.base,
+      "--head",
+      pr.branch,
+      "--title",
+      pr.title,
+      "--body",
+      pr.body,
+    ],
+    { cwd: pr.cwd, env: pr.env, encoding: "utf8", timeout: 60000 },
+  );
+  if (r.status !== 0)
+    throw new Error(
+      (r.stderr || r.error?.message || "gh pr create failed")
+        .trim()
+        .slice(-300),
+    );
+  return (r.stdout.match(/https?:\/\/\S+/) ?? [r.stdout.trim()])[0];
+};
 /** The record of what Asgard changed in itself, kept with the source. */
 export const CHANGELOG = "CHANGELOG.md";
 const CHANGELOG_HEAD =
@@ -776,10 +814,21 @@ export class Improver {
         return failed;
       }
       const parsed = parseSummary(result.output);
-      const summary =
+      const told =
         parsed?.summary ??
         "The agent did not summarise its change. Last output:\n" +
           result.output.trim().slice(-600);
+      // A pull request is extra to the proposal, never instead of it: whatever
+      // happens here, the change is still proposed in the app.
+      const pr =
+        gap.kind === "docs" && set.docGardenPr
+          ? await this.docsPr(repo, gap, diff, told).catch(
+              (e) =>
+                "No pull request: " +
+                (e instanceof Error ? e.message : String(e)).slice(0, 300),
+            )
+          : "";
+      const summary = pr ? `${told}\n\n${pr}` : told;
       const risk = parsed?.risk ?? "medium";
       const tests = verdicts.join("\n");
       const proposalId = store.propose("improve", {
@@ -849,6 +898,107 @@ export class Improver {
       throw e;
     } finally {
       this.running = null;
+    }
+  }
+
+  /**
+   * Push a doc-gardening change to the GitHub remote as its own branch and
+   * open a pull request. Returns one line saying what happened.
+   *
+   * The branch is cut from the remote's default branch as last fetched, and
+   * the docs diff is applied on top. It is not cut from the checkout, because
+   * the checkout's HEAD and the run's baseline snapshot can both hold work
+   * the user has not pushed, and a docs pull request must not be the thing
+   * that publishes it. If the diff does not apply to what GitHub has, no
+   * pull request is opened and the reason is given.
+   */
+  private async docsPr(
+    repo: string,
+    gap: Gap,
+    diff: string,
+    summary: string,
+  ): Promise<string> {
+    const skip = (why: string) => "No pull request: " + why;
+    if (this.git(repo, ["remote", "get-url", "origin"]).code !== 0)
+      return skip("this repository has no `origin` remote.");
+    const head = this.git(repo, [
+      "symbolic-ref",
+      "--short",
+      "refs/remotes/origin/HEAD",
+    ]);
+    const base =
+      head.code === 0 && head.stdout.trim()
+        ? head.stdout.trim()
+        : "origin/main";
+    if (this.git(repo, ["rev-parse", "--verify", "-q", base]).code !== 0)
+      return skip(`${base} has not been fetched.`);
+    const branch = "docs/garden-" + gap.id.slice(0, 8);
+    const tree = join(repo, "work", "improve", "pr-" + gap.id.slice(0, 8));
+    const file = join(tmpdir(), `asgard-docs-pr-${gap.id.slice(0, 8)}.patch`);
+    try {
+      const added = this.git(repo, [
+        "worktree",
+        "add",
+        "-q",
+        "-B",
+        branch,
+        tree,
+        base,
+      ]);
+      if (added.code !== 0)
+        return skip(
+          "could not prepare a branch: " + added.out.trim().slice(-200),
+        );
+      writeFileSync(file, diff);
+      if (
+        this.git(tree, ["apply", "--check", "--whitespace=nowarn", file])
+          .code !== 0
+      )
+        return skip(
+          `the change does not apply to ${base}: the docs on GitHub differ from this checkout. Push your branch first.`,
+        );
+      // Asked only once there is something that would actually be pushed.
+      const allowed = this.o.consent
+        ? await this.o.consent({
+            kind: "push-docs",
+            title: "Push a docs change to GitHub and open a pull request?",
+            detail: `Doc gardening fixed docs that had drifted from the code: "${gap.title}".\n\nAsgard wants to push that change, and only that change, as the branch ${branch} to the origin remote and open a pull request against ${base.replace(/^origin\//, "")}. Nothing else in your checkout is pushed. The pull request is visible to everyone who can see the repository.`,
+            ifDeclined:
+              "Nothing is pushed. The change stays as a proposal in Asgard.",
+          })
+        : false;
+      if (!allowed) return skip("the push was not approved.");
+      this.git(tree, ["apply", "--whitespace=nowarn", file]);
+      this.git(tree, ["add", "-A"]);
+      const title = ("Docs: " + gap.title).slice(0, 120);
+      // The user's own git identity, as for any commit they would push.
+      const env = this.env(repo);
+      const committed = spawnSync("git", ["commit", "-q", "-m", title], {
+        cwd: tree,
+        env,
+        encoding: "utf8",
+      });
+      if (committed.status !== 0)
+        return skip("could not commit: " + committed.stderr.trim().slice(-200));
+      const pushed = spawnSync(
+        "git",
+        ["push", "-q", "--force-with-lease", "origin", branch],
+        { cwd: tree, env, encoding: "utf8", timeout: 120000 },
+      );
+      if (pushed.status !== 0)
+        return skip("the push failed: " + pushed.stderr.trim().slice(-200));
+      const url = (this.o.openPr ?? ghOpenPr)({
+        cwd: tree,
+        base: base.replace(/^origin\//, ""),
+        branch,
+        title,
+        body: summary,
+        env,
+      });
+      return "Pull request: " + url;
+    } finally {
+      rmSync(file, { force: true });
+      this.git(repo, ["worktree", "remove", "--force", tree]);
     }
   }
 

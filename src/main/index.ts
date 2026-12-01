@@ -212,7 +212,9 @@ app.whenReady().then(() => {
             ? "Run once"
             : request.kind === "improve-run"
               ? "Start the agent"
-              : "Spend it";
+              : request.kind === "push-docs"
+                ? "Push and open it"
+                : "Spend it";
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
         title: request.title,

@@ -19,7 +19,7 @@ Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.
 | [subagents-and-research](subagents-and-research.md) | Roles, delegation, councils, best-first branching, experiments, research workers, citations | yes | not recorded; best-first branching: never | 2026-12-01 |
 | [context-and-caching](context-and-caching.md) | Cache-correct ordering, clearing in steps, compaction from a digest, strain | yes | cache rate seen in live evals; digest and stepped clearing: never | 2026-12-01 |
 | [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | not recorded | 2026-12-01 |
-| [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet | 2026-12-01 |
+| [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub | 2026-12-01 |
 | [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; no real turn | 2026-12-01 |
 | [measuring](measuring.md) | The eval harness and what its numbers can and cannot say | thin | 2026-10-30, 2026-10-31 | 2026-12-01 |
 | [conventions](conventions.md) | The hard rules, in full | partly (each rule's own tests) | n/a | 2026-12-01 |

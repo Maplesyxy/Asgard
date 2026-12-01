@@ -350,6 +350,12 @@ export const SettingsSchema = z
      * rather than a weaker model answering in its place.
      */
     poolFloor: z
+    /**
+     * Also push a doc-gardening change to the GitHub remote as a branch and
+     * open a pull request for it. Asked for each time, and only the docs
+     * change is pushed: never the checkout's own unpushed commits.
+     */
+    docGardenPr: z.boolean(),
       .object({
         deep: z.number().int().min(0).max(100),
         quick: z.number().int().min(0).max(100),
@@ -444,6 +450,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // they are $0.25 (a fortieth).
   anthropicPrice: { input: 10, cached: 0.25, cacheWrite: 12.5, output: 50 },
   anthropicQuickPrice: { input: 2, cached: 0.2, cacheWrite: 2.5, output: 10 },
+  docGardenPr: false,
   anthropicWorkerPrice: { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
   openaiPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
   deepseekPrice: { input: 0, cached: 0, cacheWrite: 0, output: 0 },
@@ -888,6 +895,7 @@ export interface ConsentRequest {
   detail: string;
   /** What happens if this is refused. */
   ifDeclined: string;
+    | "push-docs"
   /** Money already spent, where the request is about cost. */
   spent?: number;
   limit?: number;
