@@ -61,7 +61,7 @@ Each row is a product domain: where its code is, and the design doc that explain
 | Privacy boundary | `engine.ts`, `shared/types.ts` | [privacy-boundary](docs/design-docs/privacy-boundary.md) |
 | Consent and spend | `engine.ts`, `index.ts` | [consent-and-spend](docs/design-docs/consent-and-spend.md) |
 | Execution and the web | `executor.ts`, `web.ts`, `search.ts`, `browserbase.ts` | [execution-and-web](docs/design-docs/execution-and-web.md) |
-| Tiers, routing, mesh | `engine.ts`, `providers.ts` | [tiers-and-routing](docs/design-docs/tiers-and-routing.md) |
+| Tiers and routing | `engine.ts`, `providers.ts` | [tiers-and-routing](docs/design-docs/tiers-and-routing.md) |
 | The free pool | `pool.ts`, `providers.ts` | [free-pool](docs/design-docs/free-pool.md) |
 | Reasoning loop and checks | `engine.ts`, `context.ts` | [reasoning-loop](docs/design-docs/reasoning-loop.md) |
 | Subagents and research | `engine.ts` | [subagents-and-research](docs/design-docs/subagents-and-research.md) |

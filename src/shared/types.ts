@@ -318,21 +318,6 @@ export const SettingsSchema = z
      * shown as a proposal for approval. `auto`: a proposal whose tests pass
      * is applied without asking (still logged and reversible with git).
      */
-    /**
-     * One loop: one model and one context carry a conversation from plan to
-     * answer. Ordinary turns go to the deep tier instead of the quick one, so
-     * the model never changes mid-session (caches are per model), the tool
-     * list stays stable, and a failed check is revised in the same context
-     * rather than re-run on a different model.
-     */
-    singleLoop: z.boolean(),
-    /**
-     * Mesh the tiers inside one request: the worker model (Opus) runs the
-     * tool loop as executor and the deep model (Fable) is attached as
-     * Anthropic's advisor tool, reading the whole transcript and returning
-     * guidance when the executor asks. Off until it has been exercised live.
-     */
-    advisorMesh: z.boolean(),
     /** Tool rounds one turn may take before it must answer. */
     toolRounds: z.number().int().min(1).max(60),
     /** Spend ceiling for one turn in dollars; 0 is no ceiling. */
@@ -445,8 +430,6 @@ export const DEFAULT_SETTINGS: Settings = {
   // 7x the cost and 2.5x the latency. Deep research and high stakes still
   // route to the deep tier when the user asks for them; this only decides
   // where an unmarked turn goes.
-  singleLoop: false,
-  advisorMesh: false,
   toolRounds: 24,
   turnBudget: 0,
   selfImprove: "propose",
@@ -499,6 +482,15 @@ export const RETIRED_DEFAULTS: Partial<Record<keyof Settings, unknown[]>> = {
     { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
   ],
 };
+/**
+ * Settings keys that were removed along with their feature. A config written
+ * by an older build still carries them, and the schema is strict, so they are
+ * dropped on read instead of being reported as a newer build's settings.
+ * `singleLoop` and `advisorMesh` went on 2026-12-01: measured live, the mesh
+ * beat nothing at twelve times the cost and one loop matched the quick tier
+ * at seven times the cost.
+ */
+export const RETIRED_KEYS = ["singleLoop", "advisorMesh"];
 export type Provider = "claude" | "chatgpt" | "gemini" | "deepseek" | "pool";
 /**
  * Which Claude model a call runs on. `deep` orchestrates and writes final

@@ -26,8 +26,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | Execution sandbox | **B** | ~22 test titles, including ones that run real commands against the real sandbox and assert on exit codes | Allow-by-default profile, weaker than a container, by necessity on macOS (stated in the doc) |
 | Web fetch and search | **B** | ~23 test titles; every redirect hop and special-use range tested | DNS rebinding is narrowed, not closed (tracked) |
 | Browserbase fetcher | **C** | 4 test titles | Never called live; redirect validation waits on the live 3xx contract (tracked) |
-| Tiers and routing | **B** | ~14 test titles; live evals 2026-10-30 and 2026-10-31 (23 tasks x 3 runs) | The eval suites are small and mostly substring-graded (tracked) |
-| Advisor mesh | **B** | 4 test titles; exercised live 2026-10-31 | Off by default: it beat nothing at 12x the cost. Kept, not relied on |
+| Tiers and routing | **B** | ~12 test titles; live evals 2026-10-30 and 2026-10-31 (23 tasks x 3 runs) | The eval suites are small and mostly substring-graded (tracked) |
 | Free pool | **B** | 14 tests against stand-in endpoints (ranking, floors, failover, cooldowns, sticky sessions); the keyless gateway answered live 2026-12-01 and the Settings card was driven in the built app | No keyed provider has been called; their model ids are another project's list from 2026-11-23; no real conversation turn, only the connection test |
 | Reasoning loop and checks | **C** | ReAct check, loop hints, auto-loop stops and reviewer checks all tested | Reviewer checks never run on a real turn; the ReAct check accepts any text over two characters (tracked) |
 | Subagents, councils, research | **C** | ~17 delegation and ~10 council test titles; hand-over tested | No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked) |

@@ -739,13 +739,6 @@ export const DIGEST_OVER = 24000;
 export const REVIEW_CHECKS =
   ' "commands" lists what was actually run this turn, each with its exit code and the end of its output: treat those as ground truth. If something the answer claims is not shown by them, you may name up to three such things as "checks":[{"claim":string,"command":string}], each with ONE read-only shell command (reading, listing, searching, running the project\'s tests) whose exit code settles it: 0 if the claim holds. The harness runs them itself. Never propose a command that writes, installs, deletes or reaches the network; an example placeholder in the request is not a requirement.';
 /**
- * Added to the system prompt when the advisor mesh is on. The timing rules
- * are Anthropic's own for the advisor tool; the executor decides when to ask.
- */
-export const ADVISOR_NOTE = `
-
-An advisor is attached as a tool: a stronger model that reads this whole transcript and returns guidance only -- it has no tools and writes nothing the user sees. Call it before substantive work: before committing to an interpretation, a plan or an assumption. Orientation (listing, searching, reading what is there) is not substantive work. Call it again when stuck, when considering a change of approach, and when you believe the task is complete, before you answer. Give its advice serious weight; if the evidence in front of you contradicts it, make one reconcile call before going your own way.`;
-/**
  * The quick tier's one way up. Offered only on quick-tier Claude turns that
  * have not already been escalated; the engine intercepts the call before any
  * tool runs and re-runs the turn on the orchestrator with the same context.
@@ -773,8 +766,6 @@ export const ESCALATE: ToolDefinition = {
 export const QUICK_NOTE = `
 
 You are the quick tier: fast and inexpensive, and right for most turns. The \`escalate\` tool hands this exact context to a stronger model, which answers instead of you. Decide once, at the start, whether this turn needs it -- sustained multi-step reasoning, synthesis across many sources or a long document, non-trivial code or design, or a user who says quality or stakes matter -- and if so call it before any other work. Everything else, do yourself: escalating a lookup, an edit or a short answer wastes the user's money, and escalating after you have done most of the work wastes it twice.`;
-/** Advisor calls one executor turn may make, and the cap on each reply. */
-export const ADVISOR_LIMITS = { maxUses: 8, maxTokens: 2048 };
 /** A page read this turn: what the reviewer and the citation check see. */
 export type Source = { url: string; title?: string; digest: string };
 const URL_RE = /https?:\/\/[^\s<>()[\]"']+/g;
@@ -1346,44 +1337,12 @@ export class Engine {
         cached_tokens: r.cached,
         cache_write_tokens: r.cacheWrite,
         output_tokens: r.output,
-        cost:
-          estimateCost(r, req.provider, s, tier, req.model || r.model) +
-          (r.advisor
-            ? estimateCost(
-                {
-                  ...r,
-                  input: r.advisor.input,
-                  cached: 0,
-                  cacheWrite: 0,
-                  output: r.advisor.output,
-                },
-                req.provider,
-                s,
-                tier,
-                r.advisor.model,
-              )
-            : 0),
+        cost: estimateCost(r, req.provider, s, tier, req.model || r.model),
         latency: Date.now() - start,
         verification: "pending",
         escalated: Number(escalated),
       });
-      const advised = r.advisor
-        ? estimateCost(
-            {
-              ...r,
-              input: r.advisor.input,
-              cached: 0,
-              cacheWrite: 0,
-              output: r.advisor.output,
-            },
-            req.provider,
-            s,
-            tier,
-            r.advisor.model,
-          )
-        : 0;
-      const cost =
-        estimateCost(r, req.provider, s, tier, req.model || r.model) + advised;
+      const cost = estimateCost(r, req.provider, s, tier, req.model || r.model);
       this.turnSpend += cost;
       this.reserved = Math.max(0, this.reserved - reservation);
       return { ...r, logId: id, cost };
@@ -1471,16 +1430,8 @@ export class Engine {
     tier: Tier;
     reason: string;
   } {
-    // One loop: every turn of a conversation runs on the same model and
-    // context, so caches hold, tools stay put, and a failed check is revised
-    // where it was made instead of re-run elsewhere.
-    const set = this.settings.get();
-    const deep = req.deepResearch || req.highStakes || set.singleLoop;
-    // Meshed: a turn that would run on the deep model runs on the worker
-    // model instead, with the deep model attached as its advisor. Same
-    // request, same context; the stronger model is consulted, not swapped in.
-    const meshed = deep && set.advisorMesh;
-    const tier: Tier = meshed ? "worker" : deep ? "deep" : "quick";
+    const deep = !!(req.deepResearch || req.highStakes);
+    const tier: Tier = deep ? "deep" : "quick";
     if (s.private)
       return {
         provider: "claude",
@@ -1498,27 +1449,18 @@ export class Engine {
     return {
       provider: "claude",
       tier,
-      reason: meshed
-        ? "Meshed — the worker model runs the loop and the deep model advises inside the same request."
-        : deep
-          ? req.deepResearch || req.highStakes
-            ? "Deep research — the orchestrator answers and may delegate sub-tasks."
-            : "One loop — one model carries the whole conversation."
-          : "Quick tier — ordinary turn, no delegation.",
+      reason: deep
+        ? "Deep research — the orchestrator answers and may delegate sub-tasks."
+        : "Quick tier — ordinary turn, no delegation.",
     };
   }
   /**
-   * Whether a Claude call at this tier is the orchestrator: the deep tier,
-   * or the worker tier with the deep model attached as its advisor. Every
-   * affordance that used to be "deep only" (delegation, no escalation on a
-   * failed check) follows this rather than the tier name.
+   * Whether a Claude call at this tier is the orchestrator. Every affordance
+   * that is "deep only" (delegation, no escalation on a failed check) asks
+   * this rather than comparing the tier name.
    */
   orchestrating(provider: Provider, tier: Tier) {
-    return (
-      provider === "claude" &&
-      (tier === "deep" ||
-        (tier === "worker" && this.settings.get().advisorMesh))
-    );
+    return provider === "claude" && tier === "deep";
   }
   /** Rules and skills both steer future turns, so both take approval. */
   rulesAffected(action: string, data: any) {
@@ -2001,16 +1943,6 @@ export class Engine {
           ),
           maxTokens: budget,
           thinking: set.thinking,
-          // The advisor rides only on the main loop, never on delegates,
-          // reviews or digests: it is the deep model advising the executor.
-          ...(set.advisorMesh && provider === "claude" && tier === "worker"
-            ? {
-                advisor: {
-                  model: modelFor("claude", set, "deep"),
-                  ...ADVISOR_LIMITS,
-                },
-              }
-            : {}),
           purpose: "answer",
           onDelta: emit
             ? (d) => emit({ sessionId: s.id, type: d.type, text: d.text })
@@ -4612,15 +4544,10 @@ export class Engine {
             (trusted || !n.private),
         )
         .sort((a, b) => a.path.localeCompare(b.path));
-      // Built per tier: the quick tier is told how to hand off, and the
-      // advisor note is only true on an advised (worker-tier) request -- a
-      // retry on the deep tier after a refusal must not claim an advisor.
+      // Built per tier: only the quick tier is told how to hand off.
       const systemFor = (t: Tier) =>
         ASTRO +
         (provider === "claude" && t === "quick" ? QUICK_NOTE : "") +
-        (this.settings.get().advisorMesh && t === "worker"
-          ? ADVISOR_NOTE
-          : "") +
         skillsIndex(skills) +
         MEMORY_HEADER +
         stable +
@@ -4695,7 +4622,7 @@ export class Engine {
         // the task deserves it. The cost of the judgement is one quick call.
         const quick = answer;
         provider = "claude";
-        tier = this.settings.get().advisorMesh ? "worker" : "deep";
+        tier = "deep";
         system = systemFor(tier);
         escalated = true;
         emit?.({
@@ -4723,47 +4650,6 @@ export class Engine {
         answer.totalCost += quick.totalCost;
         answer.totalTokens += quick.totalTokens;
       }
-      if (
-        answer.refused &&
-        answer.refusalCategory === "reasoning_extraction" &&
-        tier === "worker" &&
-        this.settings.get().advisorMesh
-      ) {
-        // An advised request can be declined as `reasoning_extraction` on a
-        // task that passes unadvised every time (the memory-update eval task,
-        // 3/3 on the mesh, 36/36 without it). The category names the request
-        // shape, not the content, so the one retry is the documented fallback:
-        // the same turn on the deep model with no advisor attached. Any other
-        // category stays final.
-        const advised = answer;
-        this.result(
-          advised.logId,
-          "refused with advisor attached; retried without",
-        );
-        tier = "deep";
-        system = systemFor(tier);
-        emit?.({
-          sessionId: s.id,
-          type: "stage",
-          stage: "Declined with the advisor attached — retrying without it",
-          provider,
-        });
-        answer = await this.answer(
-          s,
-          provider,
-          tier,
-          system,
-          structuredClone(messages),
-          "Retried on the deep model without the advisor after a reasoning_extraction refusal.",
-          escalated,
-          emit,
-          req.branching,
-          req.meshing,
-          !!req.auto,
-        );
-        answer.totalCost += advised.totalCost;
-        answer.totalTokens += advised.totalTokens;
-      }
       let issues = [
         ...verify(answer.text, req.checks),
         ...this.planIssues(s),
@@ -4785,7 +4671,7 @@ export class Engine {
         const failed =
           provider === "claude" ? "The quick tier" : PROVIDER_LABEL[provider];
         provider = "claude";
-        tier = this.settings.get().advisorMesh ? "worker" : "deep";
+        tier = "deep";
         escalated = true;
         emit?.({
           sessionId: s.id,
@@ -4982,9 +4868,9 @@ export class Engine {
           const revised = await this.answer(
             s,
             "claude",
-            // Revised where it was written when that was the orchestrator
-            // (deep, or the meshed worker); escalated to deep otherwise.
-            this.orchestrating(provider, tier) ? tier : "deep",
+            // Revised on the orchestrator either way: where it was written
+            // when that was the deep tier, escalated to it otherwise.
+            "deep",
             system,
             [
               ...messages,

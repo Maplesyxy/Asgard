@@ -71,12 +71,6 @@ export interface ModelRequest {
   /** `none` forbids tool use for this call while the tool list stays declared. */
   toolChoice?: { type: "none" };
   /**
-   * Attach Anthropic's advisor tool: a stronger model the executor may
-   * consult mid-request. Server-side; the advisor reads the full transcript
-   * and returns guidance only. Billed at the advisor model's rates.
-   */
-  advisor?: { model: string; maxUses?: number; maxTokens?: number };
-  /**
    * Set only where the payload has already been filtered for a recipient that
    * may not see private memory: private context entries stripped, sealed
    * replies replaced by WITHHELD. `Engine.call` refuses an untrusted
@@ -125,8 +119,6 @@ export interface ModelReply {
    * provider. See AGENTS.md ("Never persist provider thinking blocks").
    */
   reasoning?: string;
-  /** Advisor sub-inference, when the request carried the advisor tool. */
-  advisor?: { model: string; calls: number; input: number; output: number };
 }
 export interface Transport {
   complete(req: ModelRequest): Promise<ModelReply>;
@@ -219,8 +211,6 @@ export function priceForModel(provider: Provider, s: Settings, model: string) {
  * make a prefix mismatch drop the block instead of failing the request.
  */
 export const BETAS = ["thinking-binding-controls-2026-08-01"];
-/** The advisor tool is a beta of its own; sent only when one is attached. */
-export const ADVISOR_BETA = "advisor-tool-2026-03-01";
 /** Continuations of a paused turn before giving up on it. */
 const PAUSE_HOPS = 5;
 const takesAdaptiveThinking = (model: string) => !/haiku/i.test(model);
@@ -366,34 +356,14 @@ export class Clients implements Transport {
       ],
       messages: anthropicMessages(r.messages),
       ...(modern ? { output_config: { effort: r.effort ?? s.effort } } : {}),
-      // The advisor tool goes first so the cache breakpoint stays on the last
-      // ordinary tool; its own prompt-side cache is set on the tool itself.
-      ...(r.advisor || r.tools
+      ...(r.tools
         ? {
-            tools: [
-              ...(r.advisor
-                ? [
-                    {
-                      type: "advisor_20260301",
-                      name: "advisor",
-                      model: r.advisor.model,
-                      ...(r.advisor.maxUses
-                        ? { max_uses: r.advisor.maxUses }
-                        : {}),
-                      ...(r.advisor.maxTokens
-                        ? { max_tokens: r.advisor.maxTokens }
-                        : {}),
-                      caching: { type: "ephemeral", ttl: "5m" },
-                    },
-                  ]
-                : []),
-              ...(r.tools ?? []).map((t, i) => ({
-                ...t,
-                ...(i === r.tools!.length - 1
-                  ? { cache_control: { type: "ephemeral" as const } }
-                  : {}),
-              })),
-            ],
+            tools: r.tools.map((t, i) => ({
+              ...t,
+              ...(i === r.tools!.length - 1
+                ? { cache_control: { type: "ephemeral" as const } }
+                : {}),
+            })),
           }
         : {}),
       // Adaptive thinking: Claude decides its own depth. `display:"summarized"`
@@ -417,9 +387,7 @@ export class Clients implements Transport {
     const options = {
       signal: r.signal,
       headers: {
-        "anthropic-beta": [...BETAS, ...(r.advisor ? [ADVISOR_BETA] : [])].join(
-          ",",
-        ),
+        "anthropic-beta": BETAS.join(","),
       },
     };
     const send = async (p: any): Promise<Anthropic.Message> => {
@@ -435,7 +403,7 @@ export class Clients implements Transport {
       return stream.finalMessage();
     };
     let result = await send(params);
-    // A long advisor-assisted turn can come back paused: the assistant
+    // A long server-side turn can come back paused: the assistant
     // content so far is appended unchanged and the request resent. The pieces
     // are joined into one assistant message for replay and accounting.
     const pieces: any[][] = [result.content];
@@ -456,30 +424,6 @@ export class Clients implements Transport {
     result = { ...result, content: pieces.flat() } as Anthropic.Message;
     const sum = (key: string) =>
       usages.reduce((n, u) => n + (u?.[key] ?? 0), 0);
-    // Advisor calls are separate sub-inferences, itemised per iteration and
-    // billed at the advisor model's rates; top-level usage is executor only.
-    const iterations = usages.flatMap((u) => u?.iterations ?? []);
-    const advised = iterations.filter(
-      (it: any) => it?.type === "advisor_message",
-    );
-    const advisor = r.advisor
-      ? {
-          model: r.advisor.model,
-          calls: advised.length,
-          input: advised.reduce(
-            (n: number, it: any) =>
-              n +
-              (it.input_tokens ?? 0) +
-              (it.cache_read_input_tokens ?? 0) +
-              (it.cache_creation_input_tokens ?? 0),
-            0,
-          ),
-          output: advised.reduce(
-            (n: number, it: any) => n + (it.output_tokens ?? 0),
-            0,
-          ),
-        }
-      : undefined;
     const thinking = result.content
       .filter((b) => b.type === "thinking")
       .map((b) => (b as any).thinking as string)
@@ -552,7 +496,6 @@ export class Clients implements Transport {
       cacheWrite: sum("cache_creation_input_tokens"),
       output: sum("output_tokens"),
       truncated: result.stop_reason === "max_tokens",
-      ...(advisor ? { advisor } : {}),
     };
   }
   /**

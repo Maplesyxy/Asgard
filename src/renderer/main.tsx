@@ -2925,37 +2925,11 @@ function SettingsView({
         {tab === "loop" && (
           <>
             <section className="card">
-              <h3>One loop</h3>
+              <h3>Turn limits</h3>
               <p className="muted">
-                One model and one context carry each conversation from plan to
-                answer: ordinary turns use the deep tier too, so the model never
-                changes mid-session, the tool list stays stable for caching, and
-                a failed check is revised in the same context. Turn this off to
-                send ordinary turns to the cheaper quick tier and escalate only
-                when checks fail.
+                Ordinary turns run on the quick tier and hand off to the deep
+                tier when the task needs it. These cap how far one turn can go.
               </p>
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={values.singleLoop}
-                  onChange={(e) =>
-                    setValues({ ...values, singleLoop: e.target.checked })
-                  }
-                />{" "}
-                One model, one context per conversation
-              </label>
-              <label className="checkbox">
-                <input
-                  type="checkbox"
-                  checked={values.advisorMesh}
-                  onChange={(e) =>
-                    setValues({ ...values, advisorMesh: e.target.checked })
-                  }
-                />{" "}
-                Mesh the tiers: the worker model runs the loop and the deep
-                model advises inside the same request (Anthropic advisor tool,
-                beta)
-              </label>
               <div className="form-grid">
                 {field("toolRounds", "Tool rounds per turn", "number")}
                 {field(

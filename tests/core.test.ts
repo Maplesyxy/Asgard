@@ -76,12 +76,9 @@ function fixture(
   };
   const settings = new SettingsStore(store, secure);
   settings.save(
-    // Tests exercise both tiers and the escalation path, so the one-loop
-    // default is off here and switched on by the tests that cover it.
     {
       ...DEFAULT_SETTINGS,
       deepseekModel: "user-selected-model",
-      singleLoop: false,
       // These tests cover the model-written summary; the rules-only default
       // is covered in harness.test.ts.
       compactWriter: "model",
@@ -586,52 +583,23 @@ test("the quick tier can hand a hard turn to the orchestrator before starting it
   assert.equal(s.messages[1].meta?.tier, "deep");
   store.close();
 });
-test("a reasoning_extraction refusal of an advised turn is retried once without the advisor", async () => {
-  const f = fixture([
-    {
-      text: "Claude declined this request (reasoning_extraction).",
-      refused: "Claude declined this request (reasoning_extraction).",
-      refusalCategory: "reasoning_extraction",
-    },
-    { text: "Updated the note." },
-  ]);
-  f.settings.save(
-    { ...f.settings.get(), singleLoop: true, advisorMesh: true },
-    {},
-  );
-  const s = await f.engine.send(
-    req(f.store.newSession("", false).id, { text: "Update my on-call note." }),
-  );
-  assert.deepEqual(
-    f.requests.map((r) => r.tier),
-    ["worker", "deep"],
-  );
-  assert.ok(f.requests[0].advisor, "first attempt carried the advisor");
-  assert.equal(f.requests[1].advisor, undefined);
-  assert.match(f.requests[0].system, /An advisor is attached/);
-  assert.doesNotMatch(f.requests[1].system, /An advisor is attached/);
-  assert.equal(s.messages[1].content, "Updated the note.");
-  f.store.close();
-});
-test("any other refusal category stays final, advisor or not", async () => {
-  const f = fixture([
-    {
-      text: "Claude declined this request (cyber).",
-      refused: "Claude declined this request (cyber).",
-      refusalCategory: "cyber",
-    },
-    { text: "should never be requested" },
-  ]);
-  f.settings.save(
-    { ...f.settings.get(), singleLoop: true, advisorMesh: true },
-    {},
-  );
-  const s = await f.engine.send(
-    req(f.store.newSession("", false).id, { text: "x" }),
-  );
-  assert.equal(f.requests.length, 1);
-  assert.match(s.messages[1].content, /declined this request \(cyber\)/);
-  f.store.close();
+test("a refusal is final whatever its category: no retry on another tier", async () => {
+  for (const category of ["reasoning_extraction", "cyber"]) {
+    const f = fixture([
+      {
+        text: `Claude declined this request (${category}).`,
+        refused: `Claude declined this request (${category}).`,
+        refusalCategory: category,
+      },
+      { text: "should never be requested" },
+    ]);
+    const s = await f.engine.send(
+      req(f.store.newSession("", false).id, { text: "x" }),
+    );
+    assert.equal(f.requests.length, 1, category);
+    assert.match(s.messages[1].content, /declined this request/);
+    f.store.close();
+  }
 });
 test("a failed check escalates the quick tier to the orchestrator, never to DeepSeek", async () => {
   const { store, engine, requests } = fixture([
@@ -5150,26 +5118,32 @@ test(
   },
 );
 
-// ---- one loop, skills, reasoning exchange ---------------------------------
-test("one loop: ordinary turns stay on the deep tier, so the model and the tool list never change mid-session", async () => {
+// ---- routing default, skills, reasoning exchange ---------------------------
+test("ordinary turns stay on the quick tier with a stable tool list, and a config that still carries the removed one-loop and mesh keys loads", async () => {
   const { store, engine, settings, requests } = fixture([
     { text: "a" },
     { text: "b" },
-    { text: "c" },
   ]);
-  settings.save({ ...settings.get(), singleLoop: true }, {});
+  // What a build from before 2026-12-01 wrote, with both switches on.
+  store.db.prepare("UPDATE settings SET value=? WHERE key='config'").run(
+    JSON.stringify({
+      ...settings.get(),
+      singleLoop: true,
+      advisorMesh: true,
+    }),
+  );
+  const loaded = settings.get() as Record<string, unknown>;
+  assert.equal("singleLoop" in loaded, false);
+  assert.equal("advisorMesh" in loaded, false);
   const id = store.newSession("", false).id;
   await engine.send(req(id, { text: "first" }));
   await engine.send(req(id, { text: "second" }));
-  assert.equal(requests[0].tier, "deep");
-  assert.equal(requests[1].tier, "deep");
+  assert.equal(requests[0].tier, "quick");
+  assert.equal(requests[1].tier, "quick");
   assert.deepEqual(
     (requests[0].tools ?? []).map((t) => t.name),
     (requests[1].tools ?? []).map((t) => t.name),
   );
-  settings.save({ ...settings.get(), singleLoop: false }, {});
-  await engine.send(req(id, { text: "third" }));
-  assert.equal(requests[2].tier, "quick");
   store.close();
 });
 test("the tool-round limit comes from settings and the turn's spend ceiling ends tool use with a reminder", async () => {
@@ -5810,8 +5784,8 @@ test("roles added after a config was written are backfilled on read", () => {
   store.close();
 });
 
-// ---- advisor mesh -----------------------------------------------------------
-test("the Anthropic transport attaches the advisor tool, its beta, continues a paused turn and itemises advisor usage", async () => {
+// ---- paused turns -----------------------------------------------------------
+test("the Anthropic transport continues a paused turn and replays both pieces as one assistant message", async () => {
   const { store, settings } = fixture();
   settings.save(DEFAULT_SETTINGS, { anthropic: "fake-test-key" });
   const bodies: any[] = [];
@@ -5827,45 +5801,11 @@ test("the Anthropic transport attaches the advisor tool, its beta, continues a p
         role: "assistant",
         model: "claude-opus-5",
         content: first
-          ? [
-              {
-                type: "server_tool_use",
-                id: "srv1",
-                name: "advisor",
-                input: {},
-              },
-              {
-                type: "advisor_tool_result",
-                tool_use_id: "srv1",
-                content: {
-                  type: "advisor_result",
-                  text: "Check the date first.",
-                },
-              },
-            ]
-          : [{ type: "text", text: "Done, after advice." }],
+          ? [{ type: "text", text: "Working. " }]
+          : [{ type: "text", text: "Done." }],
         stop_reason: first ? "pause_turn" : "end_turn",
         stop_sequence: null,
-        usage: {
-          input_tokens: 10,
-          output_tokens: 2,
-          iterations: first
-            ? [
-                {
-                  type: "message",
-                  model: "claude-opus-5",
-                  input_tokens: 10,
-                  output_tokens: 2,
-                },
-                {
-                  type: "advisor_message",
-                  model: "claude-fable-5-1",
-                  input_tokens: 300,
-                  output_tokens: 120,
-                },
-              ]
-            : [],
-        },
+        usage: { input_tokens: 10, output_tokens: 2 },
       }),
       { headers: { "content-type": "application/json" } },
     );
@@ -5876,26 +5816,16 @@ test("the Anthropic transport attaches the advisor tool, its beta, continues a p
     system: "Astro",
     messages: [{ role: "user", content: "When?" }],
     tools: [TOOLS[0]],
-    advisor: { model: "claude-fable-5-1", maxUses: 8, maxTokens: 2048 },
     maxTokens: 4096,
     thinking: true,
     purpose: "test",
   });
   assert.equal(bodies.length, 2, "a paused turn is continued once");
-  assert.match(headers[0], /advisor-tool-2026-03-01/);
-  assert.match(headers[0], /thinking-binding-controls-2026-08-01/);
-  assert.deepEqual(bodies[0].tools[0], {
-    type: "advisor_20260301",
-    name: "advisor",
-    model: "claude-fable-5-1",
-    max_uses: 8,
-    max_tokens: 2048,
-    caching: { type: "ephemeral", ttl: "5m" },
-  });
-  assert.equal(bodies[0].tools.at(-1).name, TOOLS[0].name);
+  assert.equal(headers[0], "thinking-binding-controls-2026-08-01");
+  assert.equal(bodies[0].tools.length, 1, "no server tool is attached");
   assert.ok(
-    bodies[0].tools.at(-1).cache_control,
-    "the breakpoint stays on the last ordinary tool",
+    bodies[0].tools[0].cache_control,
+    "the breakpoint is on the last tool",
   );
   assert.equal(
     bodies[0].thinking.block_binding.prefix_mismatch_behavior,
@@ -5903,102 +5833,14 @@ test("the Anthropic transport attaches the advisor tool, its beta, continues a p
   );
   // The continuation replays the paused content unchanged.
   assert.equal(bodies[1].messages.at(-1).role, "assistant");
-  assert.equal(bodies[1].messages.at(-1).content[0].type, "server_tool_use");
-  assert.equal(r.text, "Done, after advice.");
+  assert.equal(bodies[1].messages.at(-1).content[0].text, "Working. ");
   assert.equal(
     r.wire.content.length,
-    3,
+    2,
     "both pieces replay as one assistant message",
   );
   assert.equal(r.input, 20);
-  assert.deepEqual(r.advisor, {
-    model: "claude-fable-5-1",
-    calls: 1,
-    input: 300,
-    output: 120,
-  });
-  assert.equal(
-    r.toolCalls.length,
-    0,
-    "an advisor call is not a client tool call",
-  );
   store.close();
-});
-test("advisor mesh routes the loop to the worker model with the deep model attached, and bills both", async () => {
-  const f = fixture([
-    (r) => ({
-      text: "Answer.",
-      model: r.tier === "worker" ? DEFAULT_SETTINGS.anthropicWorkerModel : "x",
-      advisor: {
-        model: DEFAULT_SETTINGS.anthropicModel,
-        calls: 2,
-        input: 1000,
-        output: 500,
-      },
-    }),
-  ]);
-  f.settings.save(
-    { ...f.settings.get(), singleLoop: true, advisorMesh: true },
-    {},
-  );
-  const session = f.store.newSession("", false);
-  await f.engine.send(req(session.id, { text: "Plan this." }));
-  const main = f.requests[0];
-  assert.equal(main.tier, "worker");
-  assert.deepEqual(main.advisor, {
-    model: DEFAULT_SETTINGS.anthropicModel,
-    maxUses: 8,
-    maxTokens: 2048,
-  });
-  assert.match(main.system, /An advisor is attached as a tool/);
-  const logged = f.store.db
-    .prepare("SELECT cost FROM calls WHERE tier='answer'")
-    .get() as { cost: number };
-  const executorOnly =
-    (100 * DEFAULT_SETTINGS.anthropicWorkerPrice.input +
-      20 * DEFAULT_SETTINGS.anthropicWorkerPrice.output) /
-    1e6;
-  const advisorPart =
-    (1000 * DEFAULT_SETTINGS.anthropicPrice.input +
-      500 * DEFAULT_SETTINGS.anthropicPrice.output) /
-    1e6;
-  assert.ok(
-    Math.abs(logged.cost - (executorOnly + advisorPart)) < 1e-9,
-    `logged ${logged.cost} vs ${executorOnly + advisorPart}`,
-  );
-  // Off by default, and a delegate never carries the advisor.
-  const g = fixture([
-    {
-      text: "Delegating.",
-      toolCalls: [
-        {
-          id: "d1",
-          name: "delegate",
-          input: { role: "worker", task: "Summarise." },
-        },
-      ],
-    },
-    { text: "Summary." },
-    { text: "Done." },
-  ]);
-  g.settings.save({ ...g.settings.get(), advisorMesh: true }, {});
-  await g.engine.send(
-    req(g.store.newSession("", false).id, { deepResearch: true }),
-  );
-  assert.equal(g.requests[0].tier, "worker");
-  assert.ok(g.requests[0].advisor, "the loop is advised");
-  assert.equal(g.requests[1].purpose, "delegate");
-  assert.equal(g.requests[1].advisor, undefined, "a delegate is not");
-  const h = fixture([{ text: "Plain." }]);
-  await h.engine.send(
-    req(h.store.newSession("", false).id, { deepResearch: true }),
-  );
-  assert.equal(h.requests[0].tier, "deep");
-  assert.equal(h.requests[0].advisor, undefined);
-  assert.doesNotMatch(h.requests[0].system, /advisor is attached/);
-  f.store.close();
-  g.store.close();
-  h.store.close();
 });
 
 // ---- Browserbase ------------------------------------------------------------

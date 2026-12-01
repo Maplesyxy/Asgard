@@ -25,17 +25,9 @@ export interface Config {
   settings?: Partial<Settings>;
 }
 export const CONFIGS: Config[] = [
-  // One loop is the default, so "quick" has to switch it off to measure the
-  // quick tier at all; "one-loop" is the shipped default path without deep
-  // research, which is what most turns actually run through.
-  { name: "quick", settings: { delegationLimit: 0, singleLoop: false } },
-  { name: "one-loop", settings: { delegationLimit: 0 } },
+  { name: "quick", settings: { delegationLimit: 0 } },
   { name: "deep", deepResearch: true },
   { name: "deep+review", deepResearch: true, highStakes: true },
-  // Advisor mesh: Opus runs the loop, Fable is attached as the advisor tool
-  // inside the same request. The one configuration where two models'
-  // reasoning actually meets; the others only hand a *result* across.
-  { name: "mesh", deepResearch: true, settings: { advisorMesh: true } },
 ];
 const ajv = new Ajv({ allErrors: true, strict: false });
 const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
@@ -188,18 +180,7 @@ export async function runSuite(
     for (const [path, title, summary, content] of task.memory ?? [])
       store.write({ path, kind: "fact", title, content, summary });
     const before = new Set(store.all().map((n) => n.path));
-    // Advisor sub-inference is billed into the executor's ledger row and has
-    // no row of its own, so "did the advisor actually get called" is invisible
-    // in the dashboard. Count it at the transport.
-    let advisorCalls = 0;
-    const base = live ? new Clients(settings) : dryTransport();
-    const transport: Transport = {
-      async complete(r) {
-        const out = await base.complete(r);
-        advisorCalls += out.advisor?.calls ?? 0;
-        return out;
-      },
-    };
+    const transport: Transport = live ? new Clients(settings) : dryTransport();
     const engine = new Engine(store, settings, transport);
     const session = store.newSession("", false);
     const started = Date.now();
@@ -251,7 +232,6 @@ export async function runSuite(
       cost: d.cost,
       latency,
       models: [...new Set(d.recent.map((c) => c.model))],
-      advisorCalls,
       // The answer itself, so a failure in the report can be read rather
       // than re-run. Capped: this is a diagnostic, not a transcript.
       answer: answer.slice(0, 1500),
@@ -368,11 +348,6 @@ async function main() {
           ? `   (${repeat} runs, score sd ${(summary.scoreStd * 100).toFixed(1)} pts)`
           : ""),
     );
-    const advised = rows.reduce((a, r) => a + (r.advisorCalls ?? 0), 0);
-    if (advised)
-      console.log(
-        `   advisor calls: ${advised} over ${rows.filter((r) => r.advisorCalls).length}/${rows.length} tasks`,
-      );
     for (const row of rows)
       if (!row.pass)
         console.log(

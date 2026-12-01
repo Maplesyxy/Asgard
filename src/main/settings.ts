@@ -8,6 +8,7 @@ import {
   PoolSlot,
   RETIRED_ANTHROPIC_MODELS,
   RETIRED_DEFAULTS,
+  RETIRED_KEYS,
   Role,
   Settings,
   SettingsSchema,
@@ -57,6 +58,7 @@ export class SettingsStore {
     // Merging defaults first keeps an upgrade from failing the strict schema,
     // and retires model ids this app itself shipped before they existed.
     const stored = JSON.parse(row.value) as Record<string, unknown>;
+    for (const key of RETIRED_KEYS) delete stored[key];
     const merged = { ...structuredClone(DEFAULT_SETTINGS), ...stored };
     for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[])
       if (merged[key] === undefined || merged[key] === null)
