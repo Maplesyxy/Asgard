@@ -82,7 +82,7 @@ How each domain is doing is graded in [docs/QUALITY_SCORE.md](docs/QUALITY_SCORE
 - `src/main/pool.ts`: the free pool. Catalog of free-tier providers, usage windows, cooldowns, sticky sessions and the choice of candidate; no network code (the call is the OpenAI-compatible transport in `providers.ts`).
 - `src/main/context.ts`: context work that needs no model. `mustMatch` (literals of the user's request), `digest` (the extractive brief), `readOnlyCheck` (which reviewer-proposed commands may run) and `strain` (how hard a turn pressed on its window).
 - `src/main/headless.ts`: the loopback HTTP port for running the engine with no window.
-- `src/main/attachments.ts`: the only filesystem reader. Reads paths the user dropped or chose in the OS picker, walks folders, expands zips with a synchronous reader under hard size caps, and keeps extracted text and image/PDF bytes in main. Archives stay text-only.
+- `src/main/attachments.ts`: the only filesystem reader. Reads paths the user dropped or chose in the OS picker, walks folders, expands zips with a synchronous reader under hard size caps, reduces Word, PowerPoint and Excel documents (.docx, .pptx, .xlsx) to text, and keeps extracted text and image/PDF bytes in main. Archives stay text-only: an Office document inside one is read, an image or PDF is not.
 - `src/main/skills.ts`: skill front matter, import from the skills folder, the prompt index.
 - `src/main/script.ts`: the script tool: sandboxed child runtime, fd-3 bridge, limits.
 - `src/main/improve.ts`: the gap ledger's consumer. Worktree snapshot, coding agent, independent checks, proposal, apply and rebuild.

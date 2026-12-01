@@ -1291,6 +1291,273 @@ test("zip members are expanded; ignored and binary entries never inflate", () =>
   assert.equal(taken[0].text, "ZIP_TEXT_BODY");
   rmSync(dir, { recursive: true, force: true });
 });
+const DOCX_FIXTURE = () =>
+  makeZip([
+    { name: "[Content_Types].xml", body: "<Types/>" },
+    {
+      name: "word/document.xml",
+      body:
+        '<w:document xmlns:w="x"><w:body>' +
+        '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>' +
+        "<w:r><w:t>Syllabus &amp; schedule</w:t></w:r></w:p>" +
+        '<w:p><w:r><w:t xml:space="preserve">Week 1: </w:t></w:r><w:r><w:tab/><w:t>Intro</w:t></w:r></w:p>' +
+        "<w:tbl><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>Topic</w:t></w:r></w:p></w:tc>" +
+        "<w:tc><w:p><w:r><w:t>Due</w:t></w:r></w:p></w:tc></w:tr>" +
+        "<w:tr><w:tc><w:p><w:r><w:t>Essay</w:t></w:r></w:p></w:tc>" +
+        "<w:tc><w:p><w:r><w:t>Friday</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" +
+        "</w:body></w:document>",
+    },
+    { name: "word/media/image1.png", body: Buffer.from([0x89, 0x50, 0, 1]) },
+  ]);
+/** Slide files are numbered against the deck's real order on purpose. */
+const PPTX_FIXTURE = () =>
+  makeZip([
+    {
+      name: "ppt/presentation.xml",
+      body: '<p:presentation><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    },
+    {
+      name: "ppt/_rels/presentation.xml.rels",
+      body:
+        '<Relationships><Relationship Id="rId1" Type="t" Target="slides/slide1.xml"/>' +
+        '<Relationship Id="rId2" Type="t" Target="slides/slide2.xml"/></Relationships>',
+    },
+    {
+      name: "ppt/slides/slide1.xml",
+      body: "<p:sld><a:p><a:r><a:t>SECOND_SLIDE body</a:t></a:r></a:p></p:sld>",
+    },
+    {
+      name: "ppt/slides/slide2.xml",
+      body:
+        "<p:sld><a:p><a:r><a:t>FIRST_SLIDE title</a:t></a:r></a:p>" +
+        "<a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Q1</a:t></a:r></a:p></a:txBody></a:tc>" +
+        "<a:tc><a:txBody><a:p><a:r><a:t>42</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:sld>",
+    },
+    {
+      name: "ppt/slides/_rels/slide2.xml.rels",
+      body: '<Relationships><Relationship Id="rId1" Type="t" Target="../notesSlides/notesSlide1.xml"/></Relationships>',
+    },
+    {
+      name: "ppt/notesSlides/notesSlide1.xml",
+      body:
+        "<p:notes><a:p><a:r><a:t>SPEAKER_NOTE here</a:t></a:r></a:p>" +
+        '<a:p><a:fld id="x" type="slidenum"><a:t>7</a:t></a:fld></a:p></p:notes>',
+    },
+  ]);
+const XLSX_FIXTURE = () =>
+  makeZip([
+    {
+      name: "xl/workbook.xml",
+      body: '<workbook><sheets><sheet name="Grades &amp; marks" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    },
+    {
+      name: "xl/_rels/workbook.xml.rels",
+      body: '<Relationships><Relationship Id="rId1" Type="t" Target="worksheets/sheet1.xml"/></Relationships>',
+    },
+    {
+      name: "xl/sharedStrings.xml",
+      body:
+        '<sst><si><t>Student</t></si><si><r><t>Sco</t></r><r><t xml:space="preserve">re </t></r></si>' +
+        "<si><t>Ada</t><rPh><t>PHONETIC</t></rPh></si></sst>",
+    },
+    {
+      name: "xl/worksheets/sheet1.xml",
+      body:
+        '<worksheet><cols><col min="1" max="1"/></cols><sheetData>' +
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="D1" t="inlineStr"><is><t>Note</t></is></c></row>' +
+        '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" s="3"><f>SUM(1,2)</f><v>91.5</v></c><c r="C2" s="1"/><c r="D2" t="b"><v>1</v></c></row>' +
+        "</sheetData></worksheet>",
+    },
+  ]);
+test("Word, PowerPoint and Excel attachments are read as text", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asgard-office-"));
+  writeFileSync(join(dir, "syllabus.docx"), DOCX_FIXTURE());
+  writeFileSync(join(dir, "deck.pptx"), PPTX_FIXTURE());
+  writeFileSync(join(dir, "grades.xlsx"), XLSX_FIXTURE());
+  writeFileSync(join(dir, "broken.docx"), "this is not a zip at all");
+  const attachments = new Attachments();
+  const descriptors = attachments.read(
+    ["syllabus.docx", "deck.pptx", "grades.xlsx", "broken.docx"].map((n) =>
+      join(dir, n),
+    ),
+  );
+  assert.deepEqual(
+    descriptors.map((d) => [d.name, d.kind, d.included]),
+    [
+      ["syllabus.docx", "text", true],
+      ["deck.pptx", "text", true],
+      ["grades.xlsx", "text", true],
+      ["broken.docx", "text", false],
+    ],
+  );
+  // Not a gap in Asgard: index.ts treats "could not be read" as transient.
+  assert.match(descriptors[3].reason!, /could not be read/);
+  // The renderer still gets descriptors only.
+  assert.ok(!JSON.stringify(descriptors).includes("Syllabus"));
+  const [docx, pptx, xlsx] = attachments.take(descriptors.map((d) => d.id));
+  // Paragraphs are lines, a tab stop definition is not a tab, rows are lines.
+  assert.equal(
+    docx.text,
+    "Syllabus & schedule\nWeek 1: \tIntro\nTopic | Due\nEssay | Friday",
+  );
+  // The deck's own order wins over file numbering; notes follow their slide
+  // and the slide-number field in them is dropped.
+  assert.equal(
+    pptx.text,
+    "## Slide 1\nFIRST_SLIDE title\nQ1 | 42\nNotes: SPEAKER_NOTE here\n\n## Slide 2\nSECOND_SLIDE body",
+  );
+  // Shared, rich, inline, numeric and boolean cells; column C stays empty so D
+  // lines up; a formula contributes its cached value, phonetic runs nothing.
+  assert.equal(
+    xlsx.text,
+    "## Sheet: Grades & marks\nStudent\tScore \t\tNote\nAda\t91.5\t\tTRUE",
+  );
+  rmSync(dir, { recursive: true, force: true });
+});
+test("an Office file is never skipped as 'not text', whatever its name looks like", () => {
+  // The names a recorded gap quoted, plus an upper-case extension: the route to
+  // the Office reader is by extension alone, so spaces, brackets and case must
+  // not send a document to the plain-text reader, which sees a zip as binary.
+  const dir = mkdtempSync(join(tmpdir(), "asgard-office-names-"));
+  const names = [
+    "HSAR 1110 Syllabus--Fall 2026-1 (1).docx",
+    "EXCERPTS from Global Objects.docx",
+    "NOTES.DOCX",
+  ];
+  for (const n of names) writeFileSync(join(dir, n), DOCX_FIXTURE());
+  const attachments = new Attachments();
+  const direct = attachments.read(names.map((n) => join(dir, n)));
+  const walked = attachments.read([dir]);
+  for (const d of [...direct, ...walked]) {
+    assert.equal(d.included, true, `${d.label}: ${d.reason}`);
+    assert.equal(d.kind, "text");
+  }
+  assert.equal(direct.length, 3);
+  assert.equal(walked.length, 3);
+  for (const a of attachments.take(direct.map((d) => d.id)))
+    assert.match(a.text, /^Syllabus & schedule\n/);
+  rmSync(dir, { recursive: true, force: true });
+});
+test("a zip of Office files is read; one of only images and PDFs says so", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asgard-office-zip-"));
+  const course = join(dir, "course_files_export.zip");
+  writeFileSync(
+    course,
+    makeZip([
+      { name: "week1/deck.pptx", body: PPTX_FIXTURE() },
+      { name: "week1/syllabus.docx", body: DOCX_FIXTURE() },
+      { name: "grades.xlsx", body: XLSX_FIXTURE() },
+      { name: "week1/scan.pdf", body: "%PDF-1.4 ZIP_PDF" },
+      { name: "week1/broken.pptx", body: "not a zip" },
+    ]),
+  );
+  const mediaOnly = join(dir, "handouts.zip");
+  writeFileSync(
+    mediaOnly,
+    makeZip([
+      { name: "a.pdf", body: "%PDF-1.4 x" },
+      { name: "b.png", body: Buffer.from([0x89, 0x50, 0, 1]) },
+    ]),
+  );
+  const attachments = new Attachments();
+  const descriptors = attachments.read([course, mediaOnly]);
+  assert.deepEqual(
+    descriptors.map((d) => [d.label, d.included]),
+    [
+      ["course_files_export.zip/week1/deck.pptx", true],
+      ["course_files_export.zip/week1/syllabus.docx", true],
+      ["course_files_export.zip/grades.xlsx", true],
+      ["course_files_export.zip/week1/broken.pptx", false],
+      ["handouts.zip", false],
+    ],
+  );
+  // Archives stay text-only, and the reason now tells the user what to do.
+  assert.match(descriptors[4].reason!, /images or PDFs.*attached directly/);
+  const taken = attachments.take(descriptors.map((d) => d.id));
+  assert.match(taken[0].text, /FIRST_SLIDE title/);
+  assert.match(taken[1].text, /Essay \| Friday/);
+  assert.match(taken[2].text, /Ada\t91\.5/);
+  assert.ok(taken.every((a) => !a.media && !a.text.includes("ZIP_PDF")));
+  rmSync(dir, { recursive: true, force: true });
+});
+test("Office reading stays inside the attachment limits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asgard-office-limits-"));
+  const para = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  // Long document: cut at the per-file text limit and flagged.
+  const long = join(dir, "long.docx");
+  writeFileSync(
+    long,
+    makeZip([
+      {
+        name: "word/document.xml",
+        body: para("x".repeat(1000)).repeat(
+          Math.ceil(LIMITS.textPerFile / 1000) + 20,
+        ),
+      },
+    ]),
+  );
+  // A sheet that inflates past the per-file byte cap is never inflated, and a
+  // second sheet beside it is still read.
+  const bomb = join(dir, "bomb.xlsx");
+  const huge = Buffer.alloc(LIMITS.fileBytes + 1024, 0x20);
+  const bombZip = makeZip([
+    { name: "xl/worksheets/sheet1.xml", body: huge },
+    {
+      name: "xl/worksheets/sheet2.xml",
+      body: '<worksheet><sheetData><row><c t="inlineStr"><is><t>SURVIVOR</t></is></c><c><v>2</v></c></row></sheetData></worksheet>',
+    },
+  ]);
+  writeFileSync(bomb, bombZip);
+  const refused: string[] = [];
+  assert.deepEqual(
+    unzipSync(bombZip, () => true, {
+      large: () => true,
+      refused: (n, why) => refused.push(`${n}:${why}`),
+    }).map((e) => e.name),
+    ["xl/worksheets/sheet2.xml"],
+  );
+  assert.deepEqual(refused, ["xl/worksheets/sheet1.xml:large"]);
+  // Members that are each allowed still share one budget per archive.
+  const mb = Buffer.alloc(LIMITS.fileBytes - 1024, 0x20);
+  const many = makeZip(
+    Array.from({ length: 6 }, (_, i) => ({ name: `d${i}.docx`, body: mb })),
+  );
+  const inflated = unzipSync(many, () => true, { large: () => true });
+  assert.equal(inflated.length, Math.floor(LIMITS.zipLarge / mb.length));
+  // Without the allowance nothing over the ordinary cap is inflated at all.
+  assert.equal(unzipSync(many).length, 0);
+  // An Office document inside a zip gets the allowance; other members do not.
+  const outer = join(dir, "outer.zip");
+  const fat = Buffer.alloc(LIMITS.textPerFile * 8 + 1, 0x41);
+  writeFileSync(
+    outer,
+    makeZip([
+      { name: "fat.txt", body: fat },
+      {
+        name: "padded.docx",
+        body: makeZip([
+          { name: "word/document.xml", body: para("PADDED_DOC") },
+          { name: "word/media/big.bin", body: fat },
+        ]),
+      },
+    ]),
+  );
+  const attachments = new Attachments();
+  const descriptors = attachments.read([long, bomb, outer]);
+  assert.deepEqual(
+    descriptors.map((d) => [d.label, d.included, d.truncated]),
+    [
+      ["long.docx", true, true],
+      ["bomb.xlsx", true, true],
+      ["outer.zip/padded.docx", true, false],
+    ],
+  );
+  const taken = attachments.take(descriptors.map((d) => d.id));
+  assert.equal(taken[0].text.length, LIMITS.textPerFile);
+  assert.equal(taken[1].text, "## Sheet: Sheet1\nSURVIVOR\t2");
+  assert.equal(taken[2].text, "PADDED_DOC");
+  rmSync(dir, { recursive: true, force: true });
+});
 test("attachments are inlined once, stored as artifacts, and consumed", async () => {
   const dir = tempTree();
   const { store, engine, requests } = fixture([{ text: "Read it." }]);
