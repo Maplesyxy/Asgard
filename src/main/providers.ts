@@ -8,6 +8,13 @@ import {
   Tier,
 } from "../shared/types";
 import { SettingsStore } from "./settings";
+import {
+  Pool,
+  PoolCandidate,
+  PoolExhausted,
+  exhaustedMessage,
+  poolFloor,
+} from "./pool";
 /**
  * Three attempts, five minutes each. A deep answer legitimately runs past
  * three minutes -- one in this project's own history took 183s and succeeded
@@ -84,6 +91,12 @@ export interface ModelRequest {
   maxTokens: number;
   thinking?: boolean;
   purpose: string;
+  /**
+   * The conversation this call belongs to. Only the free pool reads it: a
+   * conversation stays on the pooled model it started with while that model
+   * is healthy.
+   */
+  session?: string;
   /** Called with incremental output. Its presence turns on streaming. */
   onDelta?: (d: Delta) => void;
   signal?: AbortSignal;
@@ -155,6 +168,9 @@ export function openAICompatible(
 }
 /** The configured model id for a provider and, for Claude, a tier. */
 export function modelFor(provider: Provider, s: Settings, tier: Tier = "deep") {
+  // The pool has no one model: it is named by what it is until a call
+  // reports which pooled model actually served.
+  if (provider === "pool") return "pool";
   if (provider !== "claude") return openAICompatible(provider, s).model;
   return tier === "quick"
     ? s.anthropicQuickModel
@@ -162,6 +178,10 @@ export function modelFor(provider: Provider, s: Settings, tier: Tier = "deep") {
       ? s.anthropicWorkerModel
       : s.anthropicModel;
 }
+/** The pool only lists free endpoints, so its calls are counted at zero. */
+const FREE = { input: 0, cached: 0, cacheWrite: 0, output: 0 };
+/** One pooled attempt may wait this long before the next model is tried. */
+export const POOL_ATTEMPT_TIMEOUT = 120000;
 export function priceFor(provider: Provider, s: Settings, tier: Tier = "deep") {
   if (provider === "claude")
     return tier === "quick"
@@ -169,6 +189,7 @@ export function priceFor(provider: Provider, s: Settings, tier: Tier = "deep") {
       : tier === "worker"
         ? s.anthropicWorkerPrice
         : s.anthropicPrice;
+  if (provider === "pool") return FREE;
   return provider === "chatgpt"
     ? s.openaiPrice
     : provider === "gemini"
@@ -298,15 +319,21 @@ export class Clients implements Transport {
   constructor(
     private settings: SettingsStore,
     private fetcher?: typeof fetch,
+    /** Usage windows, cooldowns and sticky sessions of the free pool. */
+    readonly pool = new Pool(),
   ) {}
   async complete(r: ModelRequest): Promise<ModelReply> {
     const s = this.settings.get();
     try {
       if (r.provider === "claude") return await this.anthropic(r, s);
+      if (r.provider === "pool") return await this.pooled(r, s);
       return await this.openAI(r, s);
     } catch (e) {
       if (e instanceof ProviderError || e instanceof Stopped) throw e;
       if (r.signal?.aborted) throw new Stopped();
+      // Said in full: "no capacity at this strength" is something the user
+      // can act on, and a generic transport error is not.
+      if (e instanceof PoolExhausted) throw e;
       if (e instanceof Anthropic.APIError || e instanceof OpenAI.APIError)
         throw new ProviderError(e.status ?? 0);
       if (
@@ -528,19 +555,122 @@ export class Clients implements Transport {
       ...(advisor ? { advisor } : {}),
     };
   }
+  /**
+   * The free pool: try the candidates in order until one answers.
+   *
+   * Each attempt is a single request with no SDK retries, because here the
+   * retry *is* the next model. A failure is reported to the pool, which
+   * decides who rests. Once any text has been streamed to the interface the
+   * turn is committed to that model: failing over would print a second
+   * answer after half of the first.
+   */
+  private async pooled(r: ModelRequest, s: Settings): Promise<ModelReply> {
+    const has = (slot: Parameters<SettingsStore["has"]>[0]) =>
+      this.settings.has(slot);
+    const floor = poolFloor(s.poolFloor, r.tier);
+    const pinned = r.model?.includes("/") ? r.model.trim() : undefined;
+    const candidates = this.pool.candidates({
+      floor,
+      chars: r.system.length + JSON.stringify(r.messages).length,
+      has,
+      anonymous: s.poolAnonymous,
+      session: r.session,
+      pinned,
+    });
+    let tried = 0;
+    for (const c of candidates) {
+      if (r.signal?.aborted) throw new Stopped();
+      tried++;
+      let streamed = false;
+      try {
+        const reply = await this.openAI(
+          {
+            ...r,
+            onDelta: r.onDelta
+              ? (d) => {
+                  streamed = true;
+                  r.onDelta!(d);
+                }
+              : undefined,
+          },
+          s,
+          this.poolTarget(c),
+        );
+        if (!reply.text.trim() && !reply.toolCalls.length) {
+          this.pool.report(c, { ok: false, status: 0, empty: true }, r.session);
+          continue;
+        }
+        this.pool.report(c, { ok: true }, r.session);
+        return { ...reply, model: "pool:" + c.key };
+      } catch (e) {
+        if (r.signal?.aborted) throw new Stopped();
+        const status = e instanceof OpenAI.APIError ? (e.status ?? 0) : 0;
+        const after =
+          e instanceof OpenAI.APIError
+            ? Number((e.headers as any)?.get?.("retry-after") ?? NaN)
+            : NaN;
+        this.pool.report(
+          c,
+          {
+            ok: false,
+            status,
+            ...(Number.isFinite(after) ? { retryAfter: after } : {}),
+          },
+          r.session,
+        );
+        if (streamed) throw new ProviderError(status);
+      }
+    }
+    throw new PoolExhausted(
+      pinned && !candidates.length
+        ? `${pinned} is not available in the free pool right now (no key for it, it is resting, or the request does not fit its window).`
+        : exhaustedMessage(this.pool, floor, tried, has, s.poolAnonymous),
+    );
+  }
+  private poolTarget(c: PoolCandidate) {
+    return {
+      model: c.model.model,
+      baseURL: c.provider.baseUrl,
+      label: c.provider.name,
+      // A keyless endpoint still needs a string for the SDK; nothing reads it.
+      apiKey: c.provider.slot
+        ? this.settings.key(c.provider.slot)
+        : "anonymous",
+      maxRetries: 0,
+      timeout: POOL_ATTEMPT_TIMEOUT,
+    };
+  }
   /** ChatGPT, Gemini and DeepSeek all speak the OpenAI chat-completions API. */
-  private async openAI(r: ModelRequest, s: Settings): Promise<ModelReply> {
-    const provider = r.provider as "chatgpt" | "gemini" | "deepseek";
-    const cfg = openAICompatible(provider, s);
-    if (r.model?.trim()) cfg.model = r.model.trim();
+  private async openAI(
+    r: ModelRequest,
+    s: Settings,
+    /** A pooled endpoint, which carries its own address, key and model. */
+    target?: {
+      model: string;
+      baseURL: string;
+      label: string;
+      apiKey: string;
+      maxRetries: number;
+      timeout: number;
+    },
+  ): Promise<ModelReply> {
+    const provider = r.provider as "chatgpt" | "gemini" | "deepseek" | "pool";
+    const cfg =
+      target ??
+      openAICompatible(provider as "chatgpt" | "gemini" | "deepseek", s);
+    if (!target && r.model?.trim()) cfg.model = r.model.trim();
     if (!cfg.model)
       throw new Error(`Enter your ${cfg.label} model ID in Settings first.`);
     const client = new OpenAI({
-      apiKey: this.settings.key(CREDENTIAL[r.provider]),
+      apiKey:
+        target?.apiKey ??
+        this.settings.key(
+          CREDENTIAL[provider as "chatgpt" | "gemini" | "deepseek"],
+        ),
       baseURL: cfg.baseURL,
-      maxRetries: RETRIES,
+      maxRetries: target?.maxRetries ?? RETRIES,
       fetch: this.fetcher,
-      timeout: ATTEMPT_TIMEOUT,
+      timeout: target?.timeout ?? ATTEMPT_TIMEOUT,
     });
     const tokenLimit =
       provider === "chatgpt"

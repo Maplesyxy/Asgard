@@ -34,6 +34,7 @@ const api: API = {
   pickFiles: () => call("pickFiles"),
   attach: (paths) => call("attach", paths),
   releaseAttachments: (ids) => call("releaseAttachments", ids),
+  copyText: (text) => call("copyText", text),
   // Streaming progress for the request in flight. The payload is re-shaped
   // here so the renderer never receives the raw IpcRendererEvent.
   onStream: (listener: (event: StreamEvent) => void) => {

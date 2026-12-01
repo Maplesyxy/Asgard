@@ -1,0 +1,5 @@
+# Headless
+
+Verification status and last review: see [index.md](index.md). Code: src/main/headless.ts, src/main/index.ts.
+
+`--headless` (or `ASGARD_HEADLESS=1`) starts the engine with no window and serves `GET /health`, `POST /v1/send` and `POST /v1/cancel` on 127.0.0.1. It prints one `ASGARD_READY {url, pid, token}` line; `--watch-stdin` makes it exit when the parent's pipe closes; `ASGARD_PORT`, `ASGARD_TOKEN` (then not echoed) and `ASGARD_USER_DATA` (a separate data folder) are read from the environment. It is still Electron, because the credentials are sealed with safeStorage. Every request needs the bearer token; one with an `Origin` header or a non-loopback `Host` is refused, which between them keep a web page in the user's browser off the port. Nothing headless can approve anything: `askUser` answers no without a window, so a headless turn cannot run a command on the user's files, pass a spend ceiling or start an improvement run. Sessions are left open on quit rather than compacted.

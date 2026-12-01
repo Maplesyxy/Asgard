@@ -4,6 +4,8 @@ import {
   DEFAULT_ROLES,
   DEFAULT_SETTINGS,
   KeyPresence,
+  POOL_SLOTS,
+  PoolSlot,
   RETIRED_ANTHROPIC_MODELS,
   RETIRED_DEFAULTS,
   Role,
@@ -16,7 +18,10 @@ import { Store } from "./store";
  * search key rather than a model and has no provider, tier or role behind it.
  */
 export type Credential =
-  (typeof CREDENTIAL)[keyof typeof CREDENTIAL] | "brave" | "browserbase";
+  | (typeof CREDENTIAL)[keyof typeof CREDENTIAL]
+  | "brave"
+  | "browserbase"
+  | PoolSlot;
 export const CREDENTIALS = [
   "anthropic",
   "openai",
@@ -24,6 +29,7 @@ export const CREDENTIALS = [
   "gemini",
   "brave",
   "browserbase",
+  ...POOL_SLOTS,
 ] as const satisfies readonly Credential[];
 export interface SecureStorage {
   isEncryptionAvailable(): boolean;
@@ -97,7 +103,27 @@ export class SettingsStore {
       )
         roles.push(structuredClone(role));
     merged.roles = roles;
-    return SettingsSchema.parse(merged);
+    const parsed = SettingsSchema.safeParse(merged);
+    if (parsed.success) return parsed.data;
+    // A config this build cannot read is almost always one a *newer* build
+    // wrote: it has keys or values that did not exist yet. That used to
+    // surface as a raw schema error on every screen. Guessing is worse:
+    // dropping an unknown key and saving would hand the newer build a config
+    // with that key missing, which it fills from its default -- and for a
+    // key like the execution scope the default is the permissive one. So an
+    // older build says what it is looking at and stops.
+    const unknown = parsed.error.issues.flatMap((i) =>
+      i.code === "unrecognized_keys"
+        ? i.keys.map((k) => [...i.path, k].join("."))
+        : i.code === "invalid_enum_value"
+          ? [`${i.path.join(".")} = ${JSON.stringify(i.received)}`]
+          : [],
+    );
+    if (unknown.length)
+      throw new Error(
+        `These settings were saved by a newer Asgard than the one that is running (it does not know: ${unknown.slice(0, 8).join(", ")}${unknown.length > 8 ? ", …" : ""}). Open the newer build. This one will not guess at settings it cannot read, and it has changed nothing.`,
+      );
+    throw parsed.error;
   }
   has(provider: Credential) {
     return !!this.store.db
@@ -105,14 +131,9 @@ export class SettingsStore {
       .get("key:" + provider);
   }
   keys(): KeyPresence {
-    return {
-      anthropic: this.has("anthropic"),
-      openai: this.has("openai"),
-      deepseek: this.has("deepseek"),
-      gemini: this.has("gemini"),
-      brave: this.has("brave"),
-      browserbase: this.has("browserbase"),
-    };
+    return Object.fromEntries(
+      CREDENTIALS.map((slot) => [slot, this.has(slot)]),
+    ) as KeyPresence;
   }
   view() {
     return {

@@ -21,6 +21,9 @@ await build({
   format: "cjs",
   external: ["electron", "better-sqlite3", "playwright-core"],
   sourcemap: true,
+  // Where this build was made from, so an installed app can find its own
+  // source for self-improvement without the path being typed into Settings.
+  define: { __ASGARD_BUILT_FROM__: JSON.stringify(process.cwd()) },
 });
 await build({
   entryPoints: ["src/preload/index.ts"],

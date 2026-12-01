@@ -82,6 +82,9 @@ function fixture(
       ...DEFAULT_SETTINGS,
       deepseekModel: "user-selected-model",
       singleLoop: false,
+      // These tests cover the model-written summary; the rules-only default
+      // is covered in harness.test.ts.
+      compactWriter: "model",
     },
     {
       anthropic: "fixture-key",
@@ -362,7 +365,9 @@ test("context is byte-stable for pinned memory; raw is never automatically loade
     two = engine.context(s, "unicorn");
   assert.deepEqual(one, two);
   assert.ok(!one.some((n) => isRaw(n.path)));
-  assert.equal(one[0].path, "/rules");
+  // The rule itself, not the folder it sits in: folders are places, not
+  // content, and are no longer loaded as empty entries.
+  assert.equal(one[0].path, "/rules/style");
   assert.ok(one.find((n) => n.path === "/projects/asgard/plan"));
   store.close();
 });
@@ -4745,6 +4750,58 @@ test("report_gap records a gap, tells the model not to promise a fix, and withho
   assert.match(again.detail, /withheld/);
   store.close();
 });
+test("a reported gap about running commands is a setting, not a gap, while execution is switched off", async () => {
+  const { settingGap } = await import("../src/main/engine");
+  const call = (id: string, title: string) => ({
+    text: "I can't do that here.",
+    toolCalls: [
+      { id, name: "report_gap", input: { title, detail: "User typed it." } },
+    ],
+  });
+  const title =
+    "Cannot run terminal commands (e.g. `!cambc login`) or pull files from the user's machine";
+  const { store, engine, settings, requests } = fixture([
+    call("g1", title),
+    { text: "It is a switch in Settings." },
+    call("g2", "Cannot read .pages files"),
+    { text: "Noted." },
+    call("g3", title),
+    { text: "Noted." },
+  ]);
+  const seen: string[] = [];
+  engine.onGap = (g) => seen.push(g.title);
+  settings.save({ ...settings.get(), execution: false }, {});
+  await engine.send(req(store.newSession("", false).id));
+  assert.equal(store.gaps("open").length, 0, "nothing reaches the ledger");
+  assert.deepEqual(seen, [], "and no improver run is triggered");
+  const told = JSON.stringify(requests[1].messages.at(-1));
+  assert.match(told, /recorded\W+false/);
+  assert.match(told, /switched off in Settings/);
+  assert.match(told, /own terminal/);
+  // An unrelated gap is still recorded with execution off.
+  await engine.send(req(store.newSession("", false).id));
+  assert.deepEqual(seen, ["Cannot read .pages files"]);
+  // With execution on, the same report is a real gap again.
+  settings.save({ ...settings.get(), execution: true }, {});
+  await engine.send(req(store.newSession("", false).id));
+  assert.deepEqual(seen, ["Cannot read .pages files", title]);
+  for (const t of [
+    "Cannot run shell commands",
+    "No terminal access",
+    "Cannot execute a script the user pasted",
+    "Cannot read files from the user's computer",
+  ])
+    assert.ok(settingGap(t, false), t);
+  for (const t of [
+    "Cannot read .docx attachments",
+    "Cannot open password-protected PDF files",
+    "Web search keeps failing on long queries",
+    "Cannot run a scheduled reminder",
+  ])
+    assert.equal(settingGap(t, false), null, t);
+  assert.equal(settingGap("Cannot run shell commands", true), null);
+  store.close();
+});
 test("an auto-loop that runs out of turns with items still missing becomes a gap; one the user stopped does not", async () => {
   const { store, engine, settings } = fixture(
     Array.from({ length: 12 }, (_, i) =>
@@ -6378,3 +6435,7 @@ test("a config that never mentioned execution takes the current default", () => 
   );
   store.close();
 });
+
+// The pool, pruning, digest, reviewer-check, hand-over and strain tests live in
+// their own file and are bundled through here.
+import "./harness.test";

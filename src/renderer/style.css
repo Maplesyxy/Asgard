@@ -1788,3 +1788,192 @@ td small {
   white-space: nowrap;
   flex: none;
 }
+
+/* One pooled provider inside the free-pool card. */
+.pool-row {
+  border-top: 1px solid var(--line, rgba(127, 127, 127, 0.2));
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.pool-row .card-heading h4 {
+  margin: 0;
+}
+
+/* Shown under the last reply when a conversation has outgrown its window. */
+.strain-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  opacity: 0.85;
+}
+.strain-note svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* --- side panel: things a reply made, opened beside the conversation ------ */
+.code-tools {
+  display: flex;
+  gap: 2px;
+}
+.code-block.clamped pre {
+  max-height: 300px;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 70%, transparent);
+}
+.code-more {
+  width: 100%;
+  justify-content: center;
+  padding: 8px;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  font-size: 12px;
+}
+.artifact-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+.artifact-chips button {
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.artifact-panel {
+  width: min(46vw, 720px);
+  min-width: 380px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line-soft);
+  min-height: 0;
+}
+.artifact-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 8px 8px 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line-soft);
+}
+.artifact-tab {
+  display: flex;
+  align-items: center;
+  max-width: 200px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  opacity: 0.65;
+}
+.artifact-tab.on {
+  opacity: 1;
+  background: var(--input-bg);
+  border-color: var(--line-soft);
+}
+.artifact-tab-name {
+  padding: 7px 4px 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-tab-x {
+  padding: 4px;
+  margin-right: 4px;
+}
+.artifact-hide {
+  margin-left: auto;
+  padding: 6px;
+  align-self: center;
+}
+.artifact-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 12px;
+}
+.artifact-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-switch {
+  display: flex;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.artifact-switch button {
+  padding: 4px 10px;
+  border-radius: 0;
+  font-size: 12px;
+}
+.artifact-switch button.on {
+  background: var(--sunken);
+}
+.artifact-bar > button {
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.artifact-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--input-bg);
+}
+.artifact-code {
+  margin: 0;
+  padding: 14px 16px;
+}
+.artifact-code code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+}
+.artifact-doc {
+  padding: 18px 22px;
+}
+.artifact-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.artifact-note {
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 11px;
+  opacity: 0.6;
+}
+.artifact-reopen {
+  position: absolute;
+  right: 18px;
+  top: 12px;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+  z-index: 2;
+}

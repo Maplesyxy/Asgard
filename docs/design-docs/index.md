@@ -1,0 +1,33 @@
+# Design docs
+
+One document per domain: what it does, why it is built that way, and what was tried first and failed. The text of each was written as the code was, and moved here from the old single-file `AGENTS.md` on 2026-12-01 without rewording.
+
+Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.md](conventions.md) (the hard rules).
+
+## Catalogue
+
+"Tests" means the behaviour is asserted in `tests/` against real SQLite and scripted transports. "Live" means it has been run against a real provider, sandbox or OS, with the date. A blank is not a pass: it means nobody has recorded doing it.
+
+| Doc | Covers | Tests | Live | Reviewed |
+| --- | --- | --- | --- | --- |
+| [privacy-boundary](privacy-boundary.md) | Private memory, sealed replies, who may receive what | yes | not recorded; audited 2026-10-30 | 2026-12-01 |
+| [consent-and-spend](consent-and-spend.md) | The one consent seam, per-call spend holds, daily ceiling | yes | not recorded | 2026-12-01 |
+| [execution-and-web](execution-and-web.md) | Sandbox scopes, the three gates, page fetch, search, Browserbase | yes; sandbox tests run real commands | sandbox: yes (in tests). Browserbase: never | 2026-12-01 |
+| [tiers-and-routing](tiers-and-routing.md) | Deep/quick/worker, self-triage, one loop, advisor mesh, latency | yes | evals 2026-10-30 and 2026-10-31; mesh 2026-10-31 | 2026-12-01 |
+| [free-pool](free-pool.md) | Pooled free-tier providers, floors, failover, one key each | yes, against stand-in endpoints | keyless gateway: 2026-12-01 (one test call in the built app). Keyed providers: never, ids unconfirmed | 2026-12-01 |
+| [reasoning-loop](reasoning-loop.md) | ReAct check, capability switches, auto-loop, reviewer checks | yes | reviewer checks: never | 2026-12-01 |
+| [subagents-and-research](subagents-and-research.md) | Roles, delegation, councils, experiments, research workers, citations | yes | not recorded | 2026-12-01 |
+| [context-and-caching](context-and-caching.md) | Cache-correct ordering, clearing in steps, compaction from a digest, strain | yes | cache rate seen in live evals; digest and stepped clearing: never | 2026-12-01 |
+| [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | not recorded | 2026-12-01 |
+| [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet | 2026-12-01 |
+| [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; no real turn | 2026-12-01 |
+| [measuring](measuring.md) | The eval harness and what its numbers can and cannot say | thin | 2026-10-30, 2026-10-31 | 2026-12-01 |
+| [conventions](conventions.md) | The hard rules, in full | partly (each rule's own tests) | n/a | 2026-12-01 |
+| [core-beliefs](core-beliefs.md) | The principles the rules come from | n/a | n/a | 2026-12-01 |
+| [../morse-branching-decision.md](../morse-branching-decision.md) | Why MoRSE's task graph was not adopted | n/a | n/a | 2026-11-15 |
+
+## Keeping this honest
+
+- A doc is "reviewed" on the date someone last read it against the code, not the date it was last edited.
+- Change "Live" only with a date and a pointer to where the run is written up (an execution plan under `../exec-plans/`).
+- A new design doc gets a row here in the same commit. `npm test` fails if a file in this folder is missing from the table, or the table names a file that does not exist.

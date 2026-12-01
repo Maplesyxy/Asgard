@@ -9,8 +9,8 @@ import { createRoot } from "react-dom/client";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  ArrowUp,
   Archive,
+  ArrowUp,
   BarChart3,
   Brain,
   Check,
@@ -30,6 +30,8 @@ import {
   Monitor,
   Moon,
   Network,
+  PanelRight,
+  PanelRightClose,
   Paperclip,
   Pencil,
   Pin,
@@ -63,6 +65,7 @@ import {
   type Settings,
   type State,
   type StreamEvent,
+  strained,
 } from "../shared/types";
 import "./style.css";
 const api = window.asgard;
@@ -134,8 +137,9 @@ function textOf(node: unknown): string {
 function useCopy() {
   const [copied, setCopied] = useState(false);
   const copy = useCallback((text: string) => {
-    void navigator.clipboard
-      .writeText(text)
+    // Through main: the page itself is denied clipboard access.
+    void api
+      .copyText(text)
       .then(() => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1400);
@@ -144,21 +148,203 @@ function useCopy() {
   }, []);
   return [copied, copy] as const;
 }
+/**
+ * Something a reply produced that is worth looking at on its own: a file's
+ * worth of code, a page, a drawing, a note saved to memory. It opens in a
+ * panel beside the conversation it came from and stays there as a tab.
+ */
+interface Artifact {
+  id: string;
+  title: string;
+  language: string;
+  code: string;
+}
+const PREVIEWABLE = new Set(["html", "svg", "markdown", "md"]);
+/** A code block this long, or one that can be previewed, is offered a panel. */
+const ARTIFACT_LINES = 12;
+function hashOf(text: string) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++)
+    h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+function artifactOf(language: string, code: string): Artifact {
+  const lang = language.toLowerCase();
+  const lines = code.split("\n").length;
+  // A file name on the first line, the way models label a block.
+  const named =
+    /^\s*(?:\/\/|#|<!--|\/\*|--)\s*([\w./-]+\.[A-Za-z0-9]{1,6})\b/.exec(
+      code.split("\n")[0] ?? "",
+    )?.[1];
+  const kind =
+    lang === "html"
+      ? "HTML page"
+      : lang === "svg"
+        ? "SVG drawing"
+        : lang === "markdown" || lang === "md"
+          ? "Document"
+          : (language || "Text") + ` · ${lines} lines`;
+  return {
+    id: hashOf(lang + "\n" + code),
+    title: named ?? kind,
+    language: lang,
+    code,
+  };
+}
+/**
+ * Set by the app to open something in the current conversation's side panel.
+ * A module-level handle rather than React context because code blocks are
+ * rendered by the markdown layer, far from the app's state.
+ */
+const sidePanel: { open: ((a: Artifact) => void) | null } = { open: null };
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const [copied, copy] = useCopy();
+  const lines = code.split("\n").length;
+  const worth =
+    lines >= ARTIFACT_LINES || PREVIEWABLE.has(language.toLowerCase());
+  const open = () => sidePanel.open?.(artifactOf(language, code));
   return (
-    <div className="code-block">
+    <div className={"code-block" + (worth && lines > 30 ? " clamped" : "")}>
       <div className="code-head">
         <span>{language || "text"}</span>
-        <button aria-label="Copy code" onClick={() => copy(code)}>
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <span className="code-tools">
+          {worth && (
+            <button aria-label="Open in side panel" onClick={open}>
+              <PanelRight size={12} /> Open
+            </button>
+          )}
+          <button aria-label="Copy code" onClick={() => copy(code)}>
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </span>
       </div>
       <pre>
         <code>{code}</code>
       </pre>
+      {worth && lines > 30 && (
+        <button className="code-more" onClick={open}>
+          {lines} lines · open in side panel
+        </button>
+      )}
     </div>
+  );
+}
+/**
+ * The side panel: one tab per thing opened in this conversation.
+ *
+ * A page or drawing is shown rendered, in a frame with every capability
+ * switched off -- no scripts, no forms, no navigation -- because it is model
+ * output and is treated as such. The source is always one click away.
+ */
+function ArtifactPanel({
+  tabs,
+  activeId,
+  onSelect,
+  onCloseTab,
+  onClose,
+}: {
+  tabs: Artifact[];
+  activeId: string;
+  onSelect: (id: string) => void;
+  onCloseTab: (id: string) => void;
+  onClose: () => void;
+}) {
+  const current = tabs.find((t) => t.id === activeId) ?? tabs[0];
+  const canPreview = PREVIEWABLE.has(current.language);
+  const [showSource, setShowSource] = useState<Record<string, boolean>>({});
+  const [copied, copy] = useCopy();
+  const source = !canPreview || showSource[current.id];
+  const isDoc = current.language === "markdown" || current.language === "md";
+  return (
+    <aside className="artifact-panel" aria-label="Side panel">
+      <div className="artifact-tabs" role="tablist">
+        {tabs.map((t) => (
+          <div
+            key={t.id}
+            role="tab"
+            aria-selected={t.id === current.id}
+            className={"artifact-tab" + (t.id === current.id ? " on" : "")}
+          >
+            <button
+              className="artifact-tab-name"
+              onClick={() => onSelect(t.id)}
+            >
+              {t.title}
+            </button>
+            <button
+              className="artifact-tab-x"
+              aria-label={"Close " + t.title}
+              onClick={() => onCloseTab(t.id)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        ))}
+        <button
+          className="artifact-hide"
+          aria-label="Hide side panel"
+          title="Hide side panel"
+          onClick={onClose}
+        >
+          <PanelRightClose size={15} />
+        </button>
+      </div>
+      <div className="artifact-bar">
+        <span className="artifact-title">{current.title}</span>
+        {canPreview && (
+          <span className="artifact-switch">
+            <button
+              className={!source ? "on" : ""}
+              onClick={() =>
+                setShowSource({ ...showSource, [current.id]: false })
+              }
+            >
+              Preview
+            </button>
+            <button
+              className={source ? "on" : ""}
+              onClick={() =>
+                setShowSource({ ...showSource, [current.id]: true })
+              }
+            >
+              Source
+            </button>
+          </span>
+        )}
+        <button aria-label="Copy" onClick={() => copy(current.code)}>
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <div className="artifact-body">
+        {source ? (
+          <pre className="artifact-code">
+            <code>{current.code}</code>
+          </pre>
+        ) : isDoc ? (
+          <div className="artifact-doc">
+            <Markdown text={current.code} />
+          </div>
+        ) : (
+          <iframe
+            key={current.id}
+            className="artifact-frame"
+            title={current.title}
+            sandbox=""
+            referrerPolicy="no-referrer"
+            srcDoc={
+              current.language === "svg"
+                ? `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${current.code}</body>`
+                : current.code
+            }
+          />
+        )}
+      </div>
+      {canPreview && !source && !isDoc && (
+        <p className="artifact-note">Shown without scripts.</p>
+      )}
+    </aside>
   );
 }
 /**
@@ -319,6 +505,25 @@ function TurnActions({
     </div>
   );
 }
+/**
+ * One quiet line when a conversation has outgrown its window. Raised from the
+ * last few turns' strain together, so a single heavy turn does not trigger it.
+ */
+function StrainNote({ session }: { session: Session }) {
+  const recent = session.messages
+    .filter((m) => m.role === "assistant" && m.meta)
+    .slice(-3)
+    .map((m) => m.meta!.strain ?? { score: 0, reasons: [] });
+  if (session.ended || !strained(recent)) return null;
+  const why = [...new Set(recent.flatMap((r) => r.reasons))].slice(0, 3);
+  return (
+    <p className="strain-note">
+      <TriangleAlert size={14} /> This conversation is pressing on its context:{" "}
+      {why.join("; ")}. Ending it files it to memory; a new chat starts with
+      that memory and a clear window.
+    </p>
+  );
+}
 /** The verification line under an answer: quiet until you open it. */
 function TurnMeta({ meta }: { meta: NonNullable<Message["meta"]> }) {
   return (
@@ -351,6 +556,17 @@ function TurnMeta({ meta }: { meta: NonNullable<Message["meta"]> }) {
         </p>
         {meta.issues.map((issue, i) => (
           <p key={i}>{issue}</p>
+        ))}
+        {meta.checks?.map((c, i) => (
+          <p key={"c" + i}>
+            {c.exitCode === 0
+              ? "Checked"
+              : c.exitCode === null
+                ? "Not verified"
+                : "Check failed"}
+            : {c.claim} — <code>{c.command}</code>
+            {c.exitCode !== null && ` (exit ${c.exitCode})`}
+          </p>
         ))}
       </div>
     </details>
@@ -483,6 +699,45 @@ function App() {
   const chatEnd = useRef<HTMLDivElement>(null),
     composer = useRef<HTMLTextAreaElement>(null);
   const session = state.sessions.find((s) => s.id === active);
+  // Side panels: each conversation keeps its own tabs, so switching chats
+  // switches what is open beside them and coming back finds it as it was.
+  const [panels, setPanels] = useState<
+    Record<string, { tabs: Artifact[]; active: string; open: boolean }>
+  >({});
+  const panel = active ? panels[active] : undefined;
+  const openArtifact = useCallback(
+    (a: Artifact) => {
+      if (!active) return;
+      setPanels((all) => {
+        const cur = all[active] ?? { tabs: [], active: "", open: true };
+        const tabs = cur.tabs.some((t) => t.id === a.id)
+          ? cur.tabs.map((t) => (t.id === a.id ? a : t))
+          : [...cur.tabs, a].slice(-12);
+        return { ...all, [active]: { tabs, active: a.id, open: true } };
+      });
+    },
+    [active],
+  );
+  useEffect(() => {
+    sidePanel.open = openArtifact;
+    return () => {
+      sidePanel.open = null;
+    };
+  }, [openArtifact]);
+  /** A note this reply saved to memory, opened beside the conversation. */
+  const openNode = async (path: string) => {
+    try {
+      const n = await api.read(path);
+      openArtifact({
+        id: "node:" + path,
+        title: n.title || path.split("/").at(-1) || path,
+        language: "markdown",
+        code: n.content,
+      });
+    } catch {
+      setNotice("That note is no longer in memory.");
+    }
+  };
   const liveRef = useRef<Live | null>(null);
   liveRef.current = live;
   async function refresh() {
@@ -637,6 +892,25 @@ function App() {
     );
     return () => cancelAnimationFrame(id);
   }, [session?.messages.length, live?.text, live?.stage, atBottom]);
+  // Opening a conversation lands on its latest message. The thread element
+  // is reused between conversations, so it used to keep the previous scroll
+  // position (usually the top), and that position then read as "the reader
+  // scrolled up", which switched following off as well. Jumped more than
+  // once because long replies are still laying out on the first frame.
+  useEffect(() => {
+    if (screen !== "chat") return;
+    setAtBottom(true);
+    const jump = () => chatEnd.current?.scrollIntoView({ block: "end" });
+    const frame = requestAnimationFrame(() => {
+      jump();
+      requestAnimationFrame(jump);
+    });
+    const late = setTimeout(jump, 160);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(late);
+    };
+  }, [active, screen]);
   useEffect(() => {
     if (screen === "dashboard")
       void run(async () => setDash(await api.dashboard()));
@@ -1252,6 +1526,31 @@ function App() {
                             />
                           )}
                           <Markdown text={m.content} />
+                          {(() => {
+                            const saved = [
+                              ...new Set(
+                                (m.meta?.actions ?? [])
+                                  .filter(
+                                    (a) => a.ok && a.tool === "tree_write",
+                                  )
+                                  .map((a) => a.target),
+                              ),
+                            ].slice(0, 6);
+                            return saved.length ? (
+                              <div className="artifact-chips">
+                                {saved.map((path) => (
+                                  <button
+                                    key={path}
+                                    title={path}
+                                    onClick={() => void openNode(path)}
+                                  >
+                                    <FileText size={12} />
+                                    {path.split("/").at(-1)}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : null;
+                          })()}
                           <div className="turn-foot">
                             {m.meta && <TurnMeta meta={m.meta} />}
                             <TurnActions
@@ -1268,10 +1567,25 @@ function App() {
                         </article>
                       ),
                     )}
+                    {!live && session && <StrainNote session={session} />}
                     {live && <LiveTurn live={live} />}
                     <div ref={chatEnd} />
                   </div>
                 </div>
+                {panel && !panel.open && panel.tabs.length > 0 && (
+                  <button
+                    className="artifact-reopen"
+                    aria-label="Show side panel"
+                    onClick={() =>
+                      setPanels((all) => ({
+                        ...all,
+                        [active!]: { ...all[active!], open: true },
+                      }))
+                    }
+                  >
+                    <PanelRight size={14} /> {panel.tabs.length}
+                  </button>
+                )}
                 {!atBottom && (
                   <button
                     className="scroll-bottom"
@@ -1326,6 +1640,40 @@ function App() {
           <DashboardView data={dash} config={config} />
         )}
       </main>
+      {screen === "chat" && active && panel?.open && panel.tabs.length > 0 && (
+        <ArtifactPanel
+          tabs={panel.tabs}
+          activeId={panel.active}
+          onSelect={(id) =>
+            setPanels((all) => ({
+              ...all,
+              [active]: { ...all[active], active: id },
+            }))
+          }
+          onCloseTab={(id) =>
+            setPanels((all) => {
+              const tabs = all[active].tabs.filter((t) => t.id !== id);
+              return {
+                ...all,
+                [active]: {
+                  tabs,
+                  active:
+                    all[active].active === id
+                      ? (tabs.at(-1)?.id ?? "")
+                      : all[active].active,
+                  open: tabs.length > 0,
+                },
+              };
+            })
+          }
+          onClose={() =>
+            setPanels((all) => ({
+              ...all,
+              [active]: { ...all[active], open: false },
+            }))
+          }
+        />
+      )}
       {contextOpen && screen === "chat" && (
         <ContextDrawer
           session={session}
@@ -2057,10 +2405,18 @@ function SettingsView({
         ? values.openaiModel
         : r.provider === "gemini"
           ? values.geminiModel
-          : values.deepseekModel);
+          : r.provider === "pool"
+            ? "pool"
+            : values.deepseekModel);
+  // The pool has no key of its own: it is usable when any pooled provider is.
+  const hasKey = (p: Provider) =>
+    p === "pool"
+      ? data.pool.some(
+          (row) => row.state === "ready" || row.state === "resting",
+        )
+      : data.keys[CREDENTIAL[p]];
   const seated = values.roles.filter(
-    (r) =>
-      r.council && data.keys[CREDENTIAL[r.provider]] && roleModel(r).trim(),
+    (r) => r.council && hasKey(r.provider) && roleModel(r).trim(),
   );
   const vendors = [...new Set(seated.map((r) => r.provider))];
   const field = (name: keyof Settings, label: string, type = "text") => (
@@ -2161,6 +2517,115 @@ function SettingsView({
               </button>
             </section>
           ))}
+        {tab === "providers" && (
+          <section className="card">
+            <div className="card-heading">
+              <h3>{PROVIDER_LABEL.pool}</h3>
+              <span className="connection">
+                {data.pool.filter((p) => p.state === "ready").length} of{" "}
+                {data.pool.length} ready
+              </span>
+            </div>
+            <p className="muted">
+              Several providers' free tiers behind one name · used when you pick
+              it, or when a role is set to it
+            </p>
+            <p className="muted small">
+              One key per provider, from your own account. A turn is served by
+              the strongest pooled model with capacity and moves to the next
+              when one is rate limited. It is never answered by a model under
+              the floor for its tier: when nothing that strong is free, the turn
+              says so. Private memory never reaches the pool. Free line-ups
+              change often, so a model that has gone rests for an hour and the
+              next one serves.
+            </p>
+            {data.pool.map((row) => (
+              <div className="pool-row" key={row.id}>
+                <div className="card-heading">
+                  <h4>{row.name}</h4>
+                  <span className="connection">
+                    {
+                      {
+                        ready: "Ready",
+                        resting: "Resting after a rate limit",
+                        rejected: "Key refused",
+                        "no-key": "No key",
+                        off: "Off",
+                      }[row.state]
+                    }
+                  </span>
+                </div>
+                {row.slot && row.slot !== "gemini" && (
+                  <label>
+                    API key
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={keys[row.slot] ?? ""}
+                      placeholder={
+                        data.keys[row.slot]
+                          ? "Saved securely · leave blank to keep"
+                          : "Get one at " + row.keyPage
+                      }
+                      onChange={(e) =>
+                        setKeys({ ...keys, [row.slot!]: e.target.value })
+                      }
+                    />
+                  </label>
+                )}
+                <p className="muted small">
+                  {row.reason ? row.reason + " " : ""}
+                  {row.note} Models:{" "}
+                  {row.models.map((m) => `${m.model} (${m.score})`).join(", ")}
+                </p>
+              </div>
+            ))}
+            <div className="form-grid">
+              {(["deep", "quick", "worker"] as const).map((t) => (
+                <label key={t}>
+                  Lowest score for {t} turns
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={values.poolFloor[t]}
+                    onChange={(e) =>
+                      setValues({
+                        ...values,
+                        poolFloor: {
+                          ...values.poolFloor,
+                          [t]: Number(e.target.value),
+                        },
+                      })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.poolAnonymous}
+                onChange={(e) =>
+                  setValues({ ...values, poolAnonymous: e.target.checked })
+                }
+              />
+              Use the keyless gateway too (requests go to a provider you have no
+              account with)
+            </label>
+            <button
+              disabled={busy || !hasKey("pool")}
+              onClick={() =>
+                void run(async () => {
+                  const r = await api.testProvider("pool");
+                  notify(r.text);
+                })
+              }
+            >
+              Test the pool
+            </button>
+          </section>
+        )}
         {tab === "models" && (
           <section className="card">
             <h3>Reasoning & budgets</h3>
@@ -2555,7 +3020,15 @@ function SettingsView({
                 </select>
               </label>
               {field("improveRunsPerDay", "Improvement runs per day", "number")}
-              {field("repoPath", "Asgard source folder (blank = this build)")}
+              {field(
+                "docGardenDays",
+                "Days between doc-gardening scans (0 is off)",
+                "number",
+              )}
+              {field(
+                "repoPath",
+                "Asgard source folder (blank = the folder this build was made from)",
+              )}
             </div>
           </section>
         )}
@@ -2833,14 +3306,12 @@ function SettingsView({
             disabled={busy}
             onClick={() =>
               void run(async () => {
-                await api.saveSettings(values, {
-                  anthropic: keys.anthropic || undefined,
-                  openai: keys.openai || undefined,
-                  deepseek: keys.deepseek || undefined,
-                  gemini: keys.gemini || undefined,
-                  brave: keys.brave || undefined,
-                  browserbase: keys.browserbase || undefined,
-                });
+                // Every slot the user typed into, pooled providers included;
+                // a blank field keeps whatever is already saved.
+                await api.saveSettings(
+                  values,
+                  Object.fromEntries(Object.entries(keys).filter(([, v]) => v)),
+                );
                 setKeys({});
                 await refresh();
                 notify("Settings saved. Credentials stay encrypted here.");

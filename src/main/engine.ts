@@ -34,6 +34,18 @@ import { fetchPage } from "./web";
 import { browserbaseFetch } from "./browserbase";
 import { Store, isRaw, tokens, within } from "./store";
 import { SettingsStore } from "./settings";
+import { Pool } from "./pool";
+import {
+  DigestMessage,
+  TurnAction,
+  actionTarget,
+  contentWords,
+  matchCount,
+  digest,
+  mustMatch,
+  readOnlyCheck,
+  strain,
+} from "./context";
 import {
   MediaPart,
   ModelReply,
@@ -472,6 +484,19 @@ export const REPORT_GAP: ToolDefinition = {
     additionalProperties: false,
   },
 };
+/**
+ * A reported gap whose title is about running commands or reaching local
+ * files. With execution switched off that is a setting, not missing code, and
+ * the model cannot know: a tool that is off is simply absent from its list.
+ */
+const COMMAND_GAP =
+  /\b(terminal|shell|bash|zsh|command[- ]line)\b|\b(run|runs|running|execut\w*)\b[^.]{0,40}\b(commands?|scripts?|code|programs?|binar\w+)\b|\b(read|access|pull|open|list)\w*\b[^.]{0,40}\b(files?|folders?|director\w+)\b[^.]{0,40}\b(machine|computer|disk|filesystem|home)\b/i;
+export const EXECUTION_OFF_NOTE =
+  "Not recorded: this is a setting, not a missing capability. Command execution is switched off in Settings. With it on you are given a `run` tool that runs shell commands in a sandbox, behind the user's approval, and can read files in their working folder. Tell the user that, and correct anything you said about Asgard being unable to do it. Two things stay true either way: a command that prompts (an interactive login) has to be run by the user in their own terminal, because commands here get no stdin, and a file can always be attached to the chat instead.";
+/** The note to answer with instead of recording, or null for a real gap. */
+export function settingGap(title: string, execution: boolean): string | null {
+  return !execution && COMMAND_GAP.test(title) ? EXECUTION_OFF_NOTE : null;
+}
 const RUN_ISOLATED =
   "Run a shell command in a disposable sandbox and get back its real exit code, stdout and stderr. The sandbox has no network, cannot read or write anything outside its own workspace, and carries none of your credentials; it starts empty each time, so write the files you need with `files` and run them.";
 const RUN_WORKSPACE =
@@ -692,6 +717,28 @@ export const RESEARCH_BRIEF = `You have web_search, fetch_url and read-only memo
 /** Rounds a research role may spend on its own tool loop. */
 export const RESEARCH_ROUNDS = 12;
 /**
+ * A research worker's context budget, in input tokens of one request. Past
+ * it the worker is asked for a hand-over and a fresh context carries on from
+ * that, rather than every later round paying to re-read every page it opened.
+ */
+export const RESEARCH_CONTEXT_TOKENS = 60000;
+/** Hand-overs one research task may take before it has to report. */
+export const RESEARCH_HANDOVERS = 2;
+export const HANDOVER_ASK =
+  "<system-reminder>Your context for this task is nearly full. Do not call a tool. Write a hand-over for yourself to continue from in a fresh context: (1) what is established so far, each claim with its source URL and a verbatim quote; (2) what is still to find; (3) what you learned about where to look and what was a dead end. It replaces everything above, so anything not written here is lost.</system-reminder>";
+/**
+ * Stale tool results are cleared in steps of this many rather than one a
+ * round. Clearing one result every round rewrote an earlier message every
+ * round, so the cached prefix never survived two requests in a row; in steps,
+ * the requests between two moves share a byte-identical prefix and read it
+ * from cache, and the prefix changes once when the boundary moves.
+ */
+export const CLEAR_STEP = 4;
+/** A session slice larger than this is compacted from a digest, not raw. */
+export const DIGEST_OVER = 24000;
+export const REVIEW_CHECKS =
+  ' "commands" lists what was actually run this turn, each with its exit code and the end of its output: treat those as ground truth. If something the answer claims is not shown by them, you may name up to three such things as "checks":[{"claim":string,"command":string}], each with ONE read-only shell command (reading, listing, searching, running the project\'s tests) whose exit code settles it: 0 if the claim holds. The harness runs them itself. Never propose a command that writes, installs, deletes or reaches the network; an example placeholder in the request is not a requirement.';
+/**
  * Added to the system prompt when the advisor mesh is on. The timing rules
  * are Anthropic's own for the advisor tool; the executor decides when to ask.
  */
@@ -774,6 +821,15 @@ const review = z.object({
   ok: z.boolean(),
   issues: z.array(z.string().max(1000)).max(30),
   confidence: z.number().min(0).max(1).optional(),
+  checks: z
+    .array(
+      z.object({
+        claim: z.string().max(300),
+        command: z.string().max(2000),
+      }),
+    )
+    .max(3)
+    .default([]),
 });
 const satisfaction = z.object({
   satisfactory: z.boolean(),
@@ -1146,21 +1202,69 @@ export class Engine {
   context(s: Session, query: string): ContextEntry[] {
     const settings = this.settings.get(),
       all = this.store.all();
+    // A folder is a place, not content: it used to be loaded as an empty
+    // entry under its path, which told the model nothing and cost a line.
     const automatic = all.filter(
-      (n) => !isRaw(n.path) && !within(n.path, "/archive"),
+      (n) =>
+        !isRaw(n.path) && !within(n.path, "/archive") && n.kind !== "folder",
     );
+    // What belongs in this conversation without being asked for. Another
+    // project's notes do not: a note pinned in one project was loading into
+    // every chat in every other, and retrieval was filling the envelope with
+    // other projects' decisions. Shared knowledge, the rules and the general
+    // project are everyone's; a project chat adds its own folder; anything
+    // else is one `tree_search` away when the user actually asks about it.
+    const general = "/projects/general";
+    const inScope = (path: string) => {
+      if (!within(path, "/projects")) return true;
+      if (path === general || within(path, general)) return true;
+      return !!s.project && (path === s.project || within(path, s.project));
+    };
+    // A session summary belongs to the project its session was in.
+    const summaryInScope = (path: string) => {
+      const id = /^\/sessions\/[^/]+\/([^/]+)\/summary$/.exec(path)?.[1];
+      if (!id) return false;
+      try {
+        const other = this.store.session(id);
+        return other.id !== s.id && (other.project || "") === (s.project || "");
+      } catch {
+        return false;
+      }
+    };
     const stable = automatic
-      .filter((n) => within(n.path, "/rules") || n.pinned)
+      .filter((n) => within(n.path, "/rules") || (n.pinned && inScope(n.path)))
       .sort((a, b) => a.path.localeCompare(b.path));
-    const retrieved = this.store
-      .search(query, "/", settings.retrievalLimit * 3)
-      .filter(
-        (n) =>
-          !isRaw(n.path) &&
-          !within(n.path, "/archive") &&
-          (!within(n.path, "/sessions") || n.kind === "summary"),
-      )
-      .slice(0, settings.retrievalLimit);
+    // Matched on what the question is about, not on any word in it. The
+    // search itself is an OR over every word, so "the" and "to" used to be
+    // enough to bring a node in and the envelope was always full. Common
+    // words no longer count at all, and a question with four or more content
+    // words needs two of them in a node before it is retrieved unasked. A
+    // short question ("when does the freeze end") is mostly its topic word,
+    // so one is enough there.
+    const words = contentWords(query);
+    const need = words.length >= 4 ? 2 : 1;
+    const retrieved = !words.length
+      ? []
+      : this.store
+          .search(words.join(" "), "/", settings.retrievalLimit * 6)
+          .filter(
+            (n) =>
+              !isRaw(n.path) &&
+              n.kind !== "folder" &&
+              !within(n.path, "/archive") &&
+              (within(n.path, "/sessions")
+                ? n.kind === "summary" && summaryInScope(n.path)
+                : inScope(n.path)) &&
+              matchCount(
+                words,
+                n.title +
+                  " " +
+                  n.summary +
+                  " " +
+                  this.store.read(n.path).content,
+              ) >= need,
+          )
+          .slice(0, settings.retrievalLimit);
     const project = automatic
       .filter(
         (n) =>
@@ -1229,6 +1333,7 @@ export class Engine {
       const tier = req.tier ?? "deep";
       const r = await this.transport.complete({
         ...req,
+        session: req.session ?? session.id,
         signal: req.signal ?? this.controller?.signal,
       });
       const id = this.store.log({
@@ -1319,9 +1424,21 @@ export class Engine {
     const set = this.settings.get();
     return set.roles.filter((role) => {
       if (this.handlingPrivate(s) && !this.trusts(role.provider)) return false;
-      if (!this.settings.has(CREDENTIAL[role.provider])) return false;
+      if (!this.hasKey(role.provider)) return false;
       return !!this.roleModel(role).trim();
     });
+  }
+  /**
+   * Whether a provider has what it needs to be called. The pool has no key
+   * of its own: it is callable when any pooled provider is.
+   */
+  hasKey(provider: Provider) {
+    if (provider !== "pool") return this.settings.has(CREDENTIAL[provider]);
+    const set = this.settings.get();
+    return (
+      new Pool().usable((slot) => this.settings.has(slot), set.poolAnonymous)
+        .length > 0
+    );
   }
   /** A role's model: its own id, else the provider's configured default. */
   roleModel(role: Role) {
@@ -1338,9 +1455,7 @@ export class Engine {
   /** A provider is usable when it has both a stored key and a model id. */
   configured(provider: Provider) {
     const s = this.settings.get();
-    return (
-      this.settings.has(CREDENTIAL[provider]) && !!modelFor(provider, s).trim()
-    );
+    return this.hasKey(provider) && !!modelFor(provider, s).trim();
   }
   /**
    * Which model answers. There is no classifier call any more: an ordinary
@@ -1762,6 +1877,25 @@ export class Engine {
     // Set when the turn's spend ceiling is reached: the next call offers no
     // tools and carries a reminder, so the model answers from what it has.
     let finalize = false;
+    // Facts about how hard this turn pressed on its context, for the strain
+    // note, and the commands it really ran, for the reviewer.
+    let peakInput = 0,
+      clearedChars = 0,
+      used = 0;
+    const runs: { command: string; exitCode: number | null; tail: string }[] =
+      [];
+    // What this turn did through tools, kept with the reply so a later
+    // compaction can say what was changed, run and read from the record
+    // rather than from the model's account of it.
+    const actions: TurnAction[] = [];
+    const stats = () => ({
+      peakInput,
+      cleared: clearedChars,
+      rounds: used,
+      roundLimit: rounds,
+      repeats: hintsGiven,
+      raised,
+    });
     for (let turn = 0; turn < rounds; turn++) {
       const set = this.settings.get();
       if (finalize) {
@@ -1888,6 +2022,8 @@ export class Engine {
       totalTokens += r.input + r.output;
       totalCost += r.cost;
       logs.push(r.logId);
+      peakInput = Math.max(peakInput, r.input);
+      used = turn + 1;
       if (r.reasoning) thoughts.push(r.reasoning);
       if (
         set.turnBudget > 0 &&
@@ -1923,6 +2059,9 @@ export class Engine {
           logs,
           reasoning: thoughts.join("\n\n---\n\n") || undefined,
           sources,
+          stats: stats(),
+          runs,
+          actions,
           escalate: undefined as string | undefined,
         };
       // The quick tier asked for the orchestrator. Nothing else in this batch
@@ -1948,6 +2087,9 @@ export class Engine {
           logs,
           reasoning: thoughts.join("\n\n---\n\n") || undefined,
           sources,
+          stats: stats(),
+          runs,
+          actions,
           escalate: why,
         };
       }
@@ -2060,6 +2202,17 @@ export class Engine {
                 })
                 .strict()
                 .parse(tc.input);
+              // "Not for settings the user has turned off" is a rule the
+              // model cannot follow for a tool it was never shown, so the
+              // one case the engine can see is answered here: nothing goes
+              // to the ledger and no coding agent is started over a switch.
+              const off = settingGap(a.title, set.execution);
+              if (off)
+                return {
+                  id: tc.id,
+                  content: JSON.stringify({ recorded: false, note: off }),
+                  error: false,
+                };
               const gap = this.recordGap(
                 s,
                 "model_reported",
@@ -2128,6 +2281,16 @@ export class Engine {
                 emit,
                 auto,
               );
+              if ("exitCode" in ran.result)
+                runs.push({
+                  command: String(
+                    (tc.input as { command?: unknown })?.command ?? "",
+                  ).slice(0, 400),
+                  exitCode: ran.result.exitCode ?? null,
+                  tail: (ran.result.stderr + "\n" + ran.result.stdout)
+                    .trim()
+                    .slice(-400),
+                });
               return {
                 id: tc.id,
                 content: await this.compress(s, "run", ran.result),
@@ -2274,6 +2437,38 @@ export class Engine {
           }
         }),
       );
+      r.toolCalls.forEach((tc, i) => {
+        if (actions.length >= 60) return;
+        const res = results[i];
+        const ran =
+          tc.name === RUN.name
+            ? [...runs]
+                .reverse()
+                .find(
+                  (x) =>
+                    x.command ===
+                    String(
+                      (tc.input as { command?: unknown })?.command ?? "",
+                    ).slice(0, 400),
+                )
+            : undefined;
+        actions.push({
+          tool: tc.name,
+          target: actionTarget(tc.name, tc.input),
+          ok: !res.error && (ran ? ran.exitCode === 0 : true),
+          ...(ran
+            ? {
+                note: `exit ${ran.exitCode ?? "?"}${ran.tail ? ": " + ran.tail.split("\n").filter(Boolean).at(-1)!.slice(0, 120) : ""}`,
+              }
+            : res.error
+              ? {
+                  note: res.content
+                    .replace(/^\{"error":"?|"?\}$/g, "")
+                    .slice(0, 160),
+                }
+              : {}),
+        });
+      });
       const hints = Engine.loopHints(
         seen,
         r.toolCalls,
@@ -2320,7 +2515,11 @@ export class Engine {
       rolling = messages[messages.length - 1];
       rolling.cache = true;
       observed = true;
-      Engine.clearStaleResults(messages, set.keepToolResults);
+      clearedChars += Engine.clearStaleResults(
+        messages,
+        set.keepToolResults,
+        CLEAR_STEP,
+      );
     }
     throw new Error(
       `Tool limit reached (${rounds} rounds). Raise "Tool rounds per turn" in Settings, or narrow the request.`,
@@ -2370,6 +2569,16 @@ export class Engine {
       };
     });
     emit?.({ sessionId: s.id, type: "delegated", task: label, done: false });
+    // The literals of the user's own request, copied by code. The task a
+    // subagent gets was written by the orchestrator, and a restated path or
+    // number is where a delegated job goes wrong without anyone seeing why.
+    const asked =
+      [...s.messages].reverse().find((m) => m.role === "user" && !m.auto)
+        ?.content ?? "";
+    const literals =
+      this.handlingPrivate(s) && !this.trusts(role.provider)
+        ? []
+        : mustMatch(asked);
     // Compaction marks the summary private once the conversation held a
     // sealed reply, so the summary itself can quote private memory. A role
     // that may not receive it gets the conversation withheld rather than
@@ -2390,6 +2599,7 @@ export class Engine {
           material: a.input ?? "",
           memory,
           ...(brief ? { conversationSoFar: brief } : {}),
+          ...(literals.length ? { mustMatch: literals } : {}),
           // The orchestrator was reasoning with private memory in context,
           // so its thoughts can quote it: a recipient that may not have the
           // memory may not have the reasoning about it either. The role list
@@ -2416,6 +2626,9 @@ export class Engine {
           : role.tools === "research"
             ? "\nYou have read-only memory tools. Web tools are unavailable on this turn (web access is off, or private memory is in play), so work from the material and say what you could not check."
             : "\nYou have no tools.") +
+      (literals.length
+        ? "\n`mustMatch` lists literals copied by code from the user's own request (paths, names, quoted strings, flags, numbers). Where your task touches one, use it exactly as written; never substitute a near match."
+        : "") +
       (a.schema
         ? "\nReturn JSON only, matching the supplied schema. No prose, no code fences."
         : "");
@@ -2435,6 +2648,8 @@ export class Engine {
       : role.tools === "none"
         ? undefined
         : READ_TOOLS;
+    const opening = messages[0].content as string;
+    let handovers = 0;
     for (let turn = 0; turn < rounds; turn++) {
       const r = await this.call(
         s,
@@ -2543,6 +2758,63 @@ export class Engine {
             content: x.content,
           });
         if (closing) messages.push({ role: "user", content: closing });
+      }
+      // A research worker's context only grows: every page it opened is
+      // re-sent on every later round. Past the budget it writes a hand-over
+      // on the same thread and a fresh context continues from that and the
+      // task, which costs one short call instead of the pages again each
+      // round. Not on the last rounds, where there is nothing left to save.
+      if (
+        research &&
+        handovers < RESEARCH_HANDOVERS &&
+        r.input >= RESEARCH_CONTEXT_TOKENS &&
+        turn < rounds - 2
+      ) {
+        handovers++;
+        const last = messages[messages.length - 1];
+        const asking: WireMessage[] =
+          role.provider === "claude" && Array.isArray(last.content)
+            ? [
+                ...messages.slice(0, -1),
+                {
+                  ...last,
+                  content: [
+                    ...last.content,
+                    { type: "text", text: HANDOVER_ASK },
+                  ],
+                },
+              ]
+            : [...messages, { role: "user", content: HANDOVER_ASK }];
+        const h = await this.call(
+          s,
+          {
+            provider: role.provider,
+            model: this.roleModel(role),
+            effort: role.effort,
+            system,
+            messages: asking,
+            tools: subTools,
+            toolChoice: { type: "none" as const },
+            maxTokens: Math.min(role.maxTokens, 3000),
+            purpose: "delegate",
+          },
+          `${role.name}: hand-over`,
+        );
+        tokens += h.input + h.output;
+        cost += h.cost;
+        this.result(h.logId, "hand-over");
+        // An empty hand-over would throw away what the worker found, so the
+        // context is only replaced when there is something to replace it with.
+        if (h.text.trim()) {
+          text = h.text;
+          messages.splice(0, messages.length, {
+            role: "user",
+            content:
+              opening +
+              "\n\nHAND-OVER (you wrote this from an earlier context on the same task; continue from it, do not repeat what it already establishes):\n" +
+              h.text,
+          });
+        }
       }
     }
     let value: unknown = text;
@@ -3121,7 +3393,7 @@ export class Engine {
    * engineering cookbook reports peak context falling from 335,279 to 173,137
    * tokens from clearing alone.
    */
-  static clearStaleResults(messages: WireMessage[], keep: number) {
+  static clearStaleResults(messages: WireMessage[], keep: number, step = 1) {
     if (keep < 0) return 0;
     const positions: number[] = [];
     for (let i = 0; i < messages.length; i++) {
@@ -3133,7 +3405,13 @@ export class Engine {
       if (isResult) positions.push(i);
     }
     let cleared = 0;
-    for (const i of positions.slice(0, Math.max(0, positions.length - keep))) {
+    // With a step, the boundary only moves once `step` more results have gone
+    // stale, so between moves nothing before it is touched and the prefix a
+    // provider cached stays valid. Between `keep` and `keep + step - 1`
+    // results are verbatim at any time.
+    const stale = Math.max(0, positions.length - keep);
+    const boundary = step > 1 ? Math.floor(stale / step) * step : stale;
+    for (const i of positions.slice(0, boundary)) {
       const m = messages[i];
       if (m.cleared) continue;
       const summarise = (body: unknown) => {
@@ -4556,6 +4834,16 @@ export class Engine {
           issues.length ? "failed" : "deterministic passed",
         );
       }
+      // Commands a reviewer asked for and the harness ran itself.
+      const checksRun: {
+        claim: string;
+        command: string;
+        exitCode: number | null;
+      }[] = [];
+      // Only with someone at the keyboard: these go through the same consent
+      // gates as any command, and an unattended loop cannot answer one.
+      const canCheck =
+        this.settings.get().execution && this.executor.available() && !req.auto;
       if (req.highStakes && !answer.refused) {
         // Prefer a reviewer on a different vendor: a model reviewing its own
         // answer agrees with itself far too readily.
@@ -4575,7 +4863,12 @@ export class Engine {
                 provider: verifier.provider,
                 model: this.roleModel(verifier),
                 effort: verifier.effort,
-                system: REVIEW_PROMPT,
+                // Checks are offered only for a turn that ran something: with
+                // no commands there is no evidence to hold the answer to, and
+                // the reviewer would be inventing work for the machine.
+                system:
+                  REVIEW_PROMPT +
+                  (canCheck && answer.runs.length ? REVIEW_CHECKS : ""),
                 messages: [
                   {
                     role: "user",
@@ -4584,6 +4877,9 @@ export class Engine {
                       answer: answer.text,
                       ...(answer.sources?.length
                         ? { sources: Engine.sourcesForReview(answer.sources) }
+                        : {}),
+                      ...(canCheck && answer.runs.length
+                        ? { commands: answer.runs.slice(-12) }
                         : {}),
                     }),
                   },
@@ -4594,7 +4890,12 @@ export class Engine {
             : {
                 provider: "claude",
                 tier: "deep",
-                system: REVIEW_PROMPT,
+                // Checks are offered only for a turn that ran something: with
+                // no commands there is no evidence to hold the answer to, and
+                // the reviewer would be inventing work for the machine.
+                system:
+                  REVIEW_PROMPT +
+                  (canCheck && answer.runs.length ? REVIEW_CHECKS : ""),
                 messages: [
                   {
                     role: "user",
@@ -4603,6 +4904,9 @@ export class Engine {
                       answer: answer.text,
                       ...(answer.sources?.length
                         ? { sources: Engine.sourcesForReview(answer.sources) }
+                        : {}),
+                      ...(canCheck && answer.runs.length
+                        ? { commands: answer.runs.slice(-12) }
                         : {}),
                     }),
                   },
@@ -4616,7 +4920,7 @@ export class Engine {
         );
         answer.totalCost += r.cost;
         answer.totalTokens += r.input + r.output;
-        let report;
+        let report: z.infer<typeof review>;
         try {
           report = review.parse(parseJSON(r.text));
           this.result(r.logId, report.ok ? "review passed" : "review failed");
@@ -4624,9 +4928,50 @@ export class Engine {
           report = {
             ok: false,
             issues: ["Review did not return valid structured output."],
+            checks: [],
           };
           this.result(r.logId, "schema failed");
         }
+        // The reviewer names what the evidence does not show and a command
+        // that would settle it; the harness runs the command. A check that
+        // passes costs no model call and settles the doubt with an exit code
+        // instead of a second opinion. Only one that fails buys a revision.
+        if (canCheck && answer.runs.length)
+          for (const c of report.checks) {
+            const refused = readOnlyCheck(c.command);
+            if (refused) {
+              checksRun.push({ ...c, exitCode: null });
+              continue;
+            }
+            emit?.({
+              sessionId: s.id,
+              type: "stage",
+              stage: "Checking: " + c.claim.slice(0, 80),
+            });
+            try {
+              const ran = await this.runCommand(
+                s,
+                { command: c.command, timeoutMs: 60000 },
+                !!answer.sources?.length,
+                emit,
+                !!req.auto,
+              );
+              if (!("exitCode" in ran.result)) {
+                checksRun.push({ ...c, exitCode: null });
+                continue;
+              }
+              const code = ran.result.exitCode ?? null;
+              checksRun.push({ ...c, exitCode: code });
+              if (code !== 0) {
+                report.ok = false;
+                report.issues.push(
+                  `A check failed: ${c.claim} -- \`${c.command.slice(0, 200)}\` exited ${code}: ${(ran.result.stderr + "\n" + ran.result.stdout).trim().slice(-300)}`,
+                );
+              }
+            } catch {
+              checksRun.push({ ...c, exitCode: null });
+            }
+          }
         if (!report.ok) {
           emit?.({
             sessionId: s.id,
@@ -4701,9 +5046,15 @@ export class Engine {
           issues,
           reason: routing.reason,
           escalated,
+          ...(checksRun.length ? { checks: checksRun } : {}),
+          ...(answer.actions.length
+            ? { actions: answer.actions.slice(0, 60) }
+            : {}),
         },
       });
       this.store.saveSession(s);
+      let compacted = false,
+        compactionFailed = false;
       if (
         tokens(JSON.stringify(s.messages.slice(s.compacted))) >=
         this.settings.get().compactionThreshold
@@ -4717,7 +5068,9 @@ export class Engine {
           // Keep the last few turns verbatim: an automatic compaction should
           // trim the tail of the window, not erase what is being discussed.
           await this.compact(s, false, 6);
+          compacted = true;
         } catch {
+          compactionFailed = true;
           const last = s.messages.at(-1);
           if (last?.meta) {
             last.meta.issues.push(
@@ -4726,6 +5079,20 @@ export class Engine {
             this.store.saveSession(s);
           }
         }
+      }
+      // How hard this turn pressed on its context, from what the loop already
+      // knows. Stored with the reply so the interface can add up the last few
+      // and say when a conversation has outgrown its window.
+      const pressed = strain({
+        ...answer.stats,
+        truncated: !!answer.truncated,
+        compacted,
+        compactionFailed,
+      });
+      const replied = s.messages.at(-1);
+      if (replied?.meta && (pressed.score || pressed.reasons.length)) {
+        replied.meta.strain = pressed;
+        this.store.saveSession(s);
       }
       // The stored transcript never contains reasoning (see saveSession), so
       // re-attach it here for display only, on the reply it belongs to.
@@ -4802,38 +5169,101 @@ export class Engine {
     // Compaction is a cheap structured-output job: it runs on the worker
     // tier, which needs no second vendor and is allowed in private chats.
     const provider: Provider = "claude";
-    const r = await this.call(
-      s,
-      {
-        provider,
-        tier: "worker",
-        system:
-          "Condense what was DONE in this session. The user's own messages are preserved verbatim by the application and must not be summarised or repeated -- you are writing the supplementary record around them. Return JSON only: done:[string] (short bullets, one per thing actually carried out or concluded, naming artifacts and paths where they exist), open:[string] (what is unresolved), decisions:[{title,decision,reason}], preferences:[{title,content,summary}]. Only include NEW decisions and preferences. Never include intermediate reasoning, thinking blocks, speculation or chain of thought.",
-        messages: [
-          {
-            role: "user",
-            content: JSON.stringify({
-              priorSummary: prior?.content ?? "",
-              messages: s.messages
-                .slice(s.compacted, upTo)
-                .map((m) => ({ role: m.role, content: m.content })),
-            }),
-          },
-        ],
-        maxTokens: this.settings.get().easyMaxTokens,
-        purpose: "compaction",
-      },
-      "Session summary and durable memory",
+    const slice = s.messages.slice(s.compacted, upTo);
+    const raw = slice.map((m) => ({ role: m.role, content: m.content }));
+    // What code can lift out of the slice without a model: paths, commands,
+    // failures, decisions, what is open. Deterministic and free, so it is
+    // both what a large slice is summarised *from* and what stands in the
+    // record when no summary could be written at all.
+    // At most 16,000 characters and at most three tenths of the window
+    // being compacted, whichever is smaller.
+    const brief = digest(
+      slice as DigestMessage[],
+      Math.min(
+        16000,
+        Math.floor(this.settings.get().compactionThreshold * 4 * 0.3),
+      ),
     );
-    let output;
-    try {
-      output = compactSchema.parse(parseJSON(r.text));
-      this.result(r.logId, "schema passed");
-    } catch {
-      this.result(r.logId, "schema failed");
-      throw new Error(
-        "Compaction returned invalid JSON. The full transcript is saved; retry End session.",
-      );
+    const large = JSON.stringify(raw).length > DIGEST_OVER;
+    // Folding a long conversation is done by rules unless Settings asks for
+    // the model: the user's requests verbatim, then what the tool record and
+    // the replies show was changed, run, failed, decided and left open. No
+    // call, no cost, and the same bytes every time for the same slice.
+    // Ending a session still asks the worker, because that is where
+    // decisions and preferences are drawn out for durable memory -- and it
+    // is given the records already written by rules as its prior summary.
+    const byRules = !end && this.settings.get().compactWriter === "rules";
+    let output: z.infer<typeof compactSchema> | null = null;
+    if (!byRules)
+      try {
+        const r = await this.call(
+          s,
+          {
+            provider,
+            tier: "worker",
+            system:
+              "Condense what was DONE in this session. The user's own messages are preserved verbatim by the application and must not be summarised or repeated -- you are writing the supplementary record around them. Return JSON only: done:[string] (short bullets, one per thing actually carried out or concluded, naming artifacts and paths where they exist), open:[string] (what is unresolved), decisions:[{title,decision,reason}], preferences:[{title,content,summary}]. Only include NEW decisions and preferences. Never include intermediate reasoning, thinking blocks, speculation or chain of thought. When `digest` is supplied in place of `messages`, it was extracted from the transcript by code and every line in it is quoted from the conversation: work from it, and do not state anything it does not show.",
+            messages: [
+              {
+                role: "user",
+                content: JSON.stringify(
+                  large
+                    ? {
+                        priorSummary: prior?.content ?? "",
+                        requests: slice
+                          .filter((m) => m.role === "user" && !m.auto)
+                          .map((m) => m.content.slice(0, 600)),
+                        digest: brief,
+                        lastReply: (
+                          slice.filter((m) => m.role === "assistant").at(-1)
+                            ?.content ?? ""
+                        ).slice(0, 4000),
+                      }
+                    : { priorSummary: prior?.content ?? "", messages: raw },
+                ),
+              },
+            ],
+            maxTokens: this.settings.get().easyMaxTokens,
+            purpose: "compaction",
+          },
+          "Session summary and durable memory",
+        );
+        try {
+          output = compactSchema.parse(parseJSON(r.text));
+          this.result(r.logId, "schema passed");
+        } catch {
+          this.result(r.logId, "schema failed");
+        }
+      } catch (e) {
+        // Stopping is the user's decision and is not papered over.
+        if (e instanceof Stopped) throw e;
+      }
+    // No usable summary: the provider was down, over its ceiling, or returned
+    // something unreadable. This used to fail the whole compaction and leave
+    // the window as large as it was, which is the one state a full window
+    // cannot afford. The requests are kept verbatim either way and the
+    // extracted brief is real, so the record is written from those and says
+    // which part no model wrote.
+    //
+    // Only for automatic compaction. Ending a session is the user asking for
+    // the proper record -- decisions and preferences included -- so there a
+    // failure is still reported and the session stays open to retry.
+    const extractedOnly = !output;
+    if (!output) {
+      if (
+        !byRules &&
+        (end || (!brief && !slice.some((m) => m.role === "user")))
+      )
+        throw new Error(
+          "Compaction returned invalid JSON. The full transcript is saved; retry End session.",
+        );
+      output = {
+        done: [],
+        open: [],
+        summary: "",
+        decisions: [],
+        preferences: [],
+      };
     }
     /*
      * The record keeps the user's own words as its spine and treats everything
@@ -4856,10 +5286,14 @@ export class Engine {
       (requests.join("\n") || "(nothing yet)") +
       bullets("WHAT WAS DONE", output.done) +
       bullets("STILL OPEN", output.open) +
-      (output.summary ? `\n\nNOTE\n${output.summary}` : "");
+      (output.summary ? `\n\nNOTE\n${output.summary}` : "") +
+      (brief && (extractedOnly || large)
+        ? `\n\n${byRules ? "RECORD (extracted by code from the replies and the tool record)" : extractedOnly ? "EXTRACTED FROM THE TRANSCRIPT BY CODE (no model summary could be written)" : "EXTRACTED FROM THE TRANSCRIPT BY CODE"}\n${brief.slice(0, extractedOnly ? 12000 : 4000)}`
+        : "");
     const headline =
       output.done.slice(0, 3).join("; ").slice(0, 1400) ||
       output.summary.slice(0, 1400) ||
+      (extractedOnly ? requests.slice(0, 2).join("; ").slice(0, 1400) : "") ||
       "Session recorded.";
     this.store.db.transaction(() => {
       this.store.write({

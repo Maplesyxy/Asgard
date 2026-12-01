@@ -1,0 +1,19 @@
+# The reasoning loop and its checks
+
+Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/context.ts (`readOnlyCheck`).
+
+## Grounded reasoning (ReAct)
+
+The tool loop follows ReAct (arXiv:2210.03629): language is part of the action space, so a thought is an action that changes nothing in the world but composes what is known into the next step. Without it the loop is act-only, which is where the paper finds goals stop being decomposed and the model loses track of what it already learned; thinking blocks do not count, because they are model-private, stripped before storage and never checkable.
+
+`Engine.answer` therefore refuses one action per turn that arrives with no text after a prior observation: the tools are not run and the observation returned is `THOUGHT_REQUIRED`. The limit of one correction per turn is deliberate — repeating it would spend money arguing rather than working. The first action of a turn is exempt, since there is no observation to ground it in. The externalised thoughts stay in the transcript, which is what makes a trajectory auditable afterwards.
+
+## Capability switches
+
+Deep research, branching and meshing are three separate switches, and `Engine.answer` gates the tool list on all three: deep research alone offers `delegate`, branching adds `explore` and `experiment`, meshing adds `council`. A switch that is off is not merely discouraged in the prompt — the tool is absent from the request, and calling it by name is refused with the reason. The switches only ever narrow.
+
+Auto-loop keeps going without being asked: after each answer an independent reviewer (`SATISFACTION`, on another vendor where one exists) decides whether the original request is met, and the gaps become the next turn, stamped `auto` so the transcript shows who wrote it. Five conditions stop it and each is checked before another turn starts — satisfied, `loopLimit`, `loopBudget`, the user pressing stop, and the answer repeating itself. An unreadable verdict stops the loop rather than spinning it, because the failure mode of guessing is an unbounded spend. The abort check sits _after_ the event announcing the next pass, since that announcement is the user's cue to stop. Do not add a path that skips these.
+
+## Reviewer checks
+
+On a high-stakes turn that ran commands, the reviewer is shown them (`commands`: each with its exit code and the end of its output) and may name up to three things the evidence does not show, each with one command that settles it. The harness runs those itself through `runCommand`, so every consent gate applies unchanged (folder trust, and the always-ask after a web read). A check that passes costs no model call; only one that fails buys the revision. `readOnlyCheck` decides what may run: it is an allow-shape, not a blocklist -- anything that writes, installs, deletes, changes git history, reaches the network, substitutes commands or pipes into a shell is refused and the claim is recorded as not verified. The reviewer is another model, possibly on another vendor, and its text is not the user's instruction. Checks are not offered on a turn that ran nothing, nor on an auto-loop turn.

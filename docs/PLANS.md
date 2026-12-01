@@ -1,0 +1,58 @@
+# Plans
+
+Plans are part of the repository. An agent picking up work here has no access to a conversation, a meeting or anyone's memory, so anything that explains why the code is the way it is, or what is half done, is written down and committed beside it.
+
+## Which kind of plan
+
+| The change is | Write |
+| --- | --- |
+| Small and contained: a bug fix, one function, a copy change | Nothing separate. Say what and why in the commit message. |
+| A few steps in one domain, done in one sitting | A lightweight plan: a short checklist at the top of the commit or pull request description. Not kept after it merges. |
+| Multi-step, risky, spanning domains, or likely to outlive one session | An execution plan in [`exec-plans/active/`](exec-plans/active/), kept current as the work goes. |
+
+When unsure, write the execution plan. It costs ten minutes and saves the next agent from rediscovering every decision.
+
+## Execution plans
+
+One file per piece of work, named `YYYY-MM-DD-short-name.md`, in `exec-plans/active/` while it is in progress.
+
+```markdown
+# Title (date started)
+
+> Status: active | completed | abandoned. One line on where it stands.
+
+## Goal
+What will be true when this is done, and why it is worth doing.
+
+## Approach
+How, in a paragraph. What was considered and not chosen.
+
+## Steps
+- [x] Step, with how it was verified (the test, the command, the date).
+- [ ] Step not done yet.
+
+## Decision log
+- YYYY-MM-DD: what was decided, and the reason. Include the things tried that did not work.
+
+## Verification
+What was actually run, and what was not. Keep "tests pass" and "exercised live" apart.
+
+## Left open
+What this did not finish. Each item also goes in the tech-debt tracker.
+```
+
+Rules that keep them useful:
+
+- **Update it as you go, not at the end.** The decision log is written when the decision is made. A plan reconstructed afterwards leaves out the dead ends, which are the valuable part.
+- **A step is ticked only with its evidence beside it.** "Done" without how it was checked is not done.
+- **Finish by moving it.** When the work is complete and verified, set the status line and move the file to [`exec-plans/completed/`](exec-plans/completed/). If it was dropped, say why and move it there too, marked abandoned.
+- **Carry what is left into the [tech-debt tracker](exec-plans/tech-debt-tracker.md)**, so open items are in one place rather than scattered at the bottom of old plans.
+- **Change the design doc in the same commit as the behaviour.** A plan says what was done; the design doc says how the thing works now.
+
+## What is here
+
+- [`exec-plans/active/`](exec-plans/active/): work in progress. Read these before starting anything nearby.
+- [`exec-plans/completed/`](exec-plans/completed/): finished work, kept as the decision record. The dated entries from October and November were moved here verbatim from the old root `PLAN.md`.
+- [`exec-plans/tech-debt-tracker.md`](exec-plans/tech-debt-tracker.md): everything known to be wrong, missing or unverified.
+
+The memory tree inside the app also has nodes of kind `plan`. Those are the user's project plans, managed by Astro at run time. They are unrelated to these files.

@@ -70,7 +70,7 @@ export const RoleSchema = z
       .regex(/^[a-z][a-z0-9-]{0,39}$/, "Use a lowercase id, e.g. verifier."),
     name: z.string().trim().min(1).max(60),
     purpose: z.string().trim().min(1).max(300),
-    provider: z.enum(["claude", "chatgpt", "gemini", "deepseek"]),
+    provider: z.enum(["claude", "chatgpt", "gemini", "deepseek", "pool"]),
     /** Empty means the provider's configured model (worker tier for Claude). */
     model: z.string().trim().max(150),
     effort: z.enum(["low", "medium", "high", "max"]),
@@ -342,6 +342,43 @@ export const SettingsSchema = z
     repoPath: z.string().max(500),
     /** Improvement runs allowed per day. 0 disables runs (gaps still log). */
     improveRunsPerDay: z.number().int().min(0).max(20),
+    /**
+     * Who writes the record when a long conversation is folded automatically.
+     * `rules`: code alone, from the user's own words and the tool record --
+     * no model call, the same bytes every time. `model`: the worker tier
+     * also writes what was done and what is open. Ending a session always
+     * uses the model, because that is where decisions and preferences are
+     * drawn out for durable memory.
+     */
+    compactWriter: z.enum(["rules", "model"]),
+    /**
+     * Days between doc-gardening passes: a scan, with no model, for docs
+     * that have stopped describing the code. Only a scan that finds
+     * something starts an improvement run, and that run may only touch the
+     * docs. 0 switches it off.
+     */
+    docGardenDays: z.number().int().min(0).max(90),
+    /**
+     * The free pool: the lowest catalog score a pooled model may have to serve
+     * each tier. A request is never answered by a model under its floor --
+     * when nothing at that strength has capacity the call fails and says so,
+     * rather than a weaker model answering in its place.
+     */
+    poolFloor: z
+      .object({
+        deep: z.number().int().min(0).max(100),
+        quick: z.number().int().min(0).max(100),
+        worker: z.number().int().min(0).max(100),
+      })
+      .strict(),
+    /**
+     * Include the Kilo gateway's keyless free models in the pool. On by
+     * default, at the user's request (2026-12-01), so the pool works before
+     * any key is added -- which is how the project it came from behaves.
+     * Requests then go to a provider the user has no account with, and the
+     * Settings card says so beside the switch that turns it off.
+     */
+    poolAnonymous: z.boolean(),
     anthropicPrice: Price,
     anthropicQuickPrice: Price,
     anthropicWorkerPrice: Price,
@@ -415,6 +452,10 @@ export const DEFAULT_SETTINGS: Settings = {
   selfImprove: "propose",
   repoPath: "",
   improveRunsPerDay: 3,
+  docGardenDays: 7,
+  compactWriter: "rules",
+  poolFloor: { deep: 82, quick: 76, worker: 62 },
+  poolAnonymous: true,
   // Published per-million rates: Fable 5.1, Sonnet 5 and Opus 5. Cache writes
   // are 1.25x input; cache reads are a tenth of input, except Fable 5.1 where
   // they are $0.25 (a fortieth).
@@ -458,7 +499,7 @@ export const RETIRED_DEFAULTS: Partial<Record<keyof Settings, unknown[]>> = {
     { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
   ],
 };
-export type Provider = "claude" | "chatgpt" | "gemini" | "deepseek";
+export type Provider = "claude" | "chatgpt" | "gemini" | "deepseek" | "pool";
 /**
  * Which Claude model a call runs on. `deep` orchestrates and writes final
  * answers, `quick` handles ordinary turns, `worker` runs delegated sub-tasks,
@@ -483,16 +524,36 @@ export const PROVIDERS: Provider[] = [
   "chatgpt",
   "gemini",
   "deepseek",
+  "pool",
 ];
 export const PROVIDER_LABEL: Record<Provider, string> = {
   claude: "Claude",
   chatgpt: "ChatGPT",
   gemini: "Gemini",
   deepseek: "DeepSeek",
+  pool: "Free pool",
 };
-/** Credential slot name in the encrypted settings envelope, per provider. */
+/**
+ * Credential slots of the free pool, one per pooled provider. One key each,
+ * from the user's own account: the pool spreads work across providers, it
+ * does not stack accounts at one provider to get round that provider's cap.
+ */
+export const POOL_SLOTS = [
+  "groq",
+  "openrouter",
+  "nvidia",
+  "sambanova",
+  "cohere",
+  "zai",
+  "requesty",
+] as const;
+export type PoolSlot = (typeof POOL_SLOTS)[number];
+/**
+ * Credential slot name in the encrypted settings envelope, per provider. The
+ * pool has no single slot: it is usable when any pooled provider has a key.
+ */
 export const CREDENTIAL: Record<
-  Provider,
+  Exclude<Provider, "pool">,
   "anthropic" | "openai" | "deepseek" | "gemini"
 > = {
   claude: "anthropic",
@@ -575,7 +636,7 @@ export interface Attachment {
 export const SendSchema = z.object({
   sessionId: z.string().uuid(),
   text: z.string().trim().min(1).max(150000),
-  route: z.enum(["auto", "claude", "chatgpt", "gemini", "deepseek"]),
+  route: z.enum(["auto", "claude", "chatgpt", "gemini", "deepseek", "pool"]),
   /**
    * Deep research: the orchestrator model answers and may delegate sub-tasks
    * to subagents. Off, an ordinary turn runs on the quick tier alone.
@@ -676,7 +737,36 @@ export interface Message {
     issues: string[];
     reason: string;
     escalated: boolean;
+    /**
+     * How hard this turn pressed on its context, scored without a model. The
+     * interface adds the last few up and says so when a conversation has
+     * outgrown its window, instead of letting it degrade quietly.
+     */
+    strain?: { score: number; reasons: string[] };
+    /**
+     * What this turn did through tools: what it changed, ran and read, and
+     * what failed. The transcript holds text only, so this is what a later
+     * compaction builds its record from. Never sent to a provider.
+     */
+    actions?: { tool: string; target: string; ok: boolean; note?: string }[];
+    /** Reviewer-proposed commands the harness ran itself, with exit codes. */
+    checks?: { claim: string; command: string; exitCode: number | null }[];
   };
+}
+/**
+ * Whether to say so. The last three turns together, with the latest pulling
+ * its weight, or one recent turn that was plainly out of room -- so a single
+ * heavy turn in an otherwise easy conversation does not raise it, and a
+ * conversation that has been straining for a while does.
+ */
+export function strained(recent: { score: number }[]) {
+  const last = recent.slice(-3).map((r) => r.score);
+  if (!last.length) return false;
+  const sum = last.reduce((a, b) => a + b, 0);
+  return (
+    (sum >= 4 && last[last.length - 1] >= 2) ||
+    last.slice(-2).some((s) => s >= 3)
+  );
 }
 export interface Session {
   id: string;
@@ -718,7 +808,13 @@ export interface Proposal {
  * improver turns open gaps into proposals.
  */
 export type GapKind =
-  "model_reported" | "attachment" | "unsatisfied" | "user_reported";
+  | "model_reported"
+  | "attachment"
+  | "unsatisfied"
+  | "user_reported"
+  // Recorded by the doc gardener when the knowledge base has drifted from
+  // the code. Worked by the improver under a docs-only prompt.
+  | "docs";
 export type GapStatus =
   "open" | "working" | "proposed" | "applied" | "failed" | "dismissed";
 export interface Gap {
@@ -805,9 +901,26 @@ export interface ConsentRequest {
   limit?: number;
 }
 export type KeyPresence = Record<
-  "anthropic" | "openai" | "deepseek" | "gemini" | "brave" | "browserbase",
+  | "anthropic"
+  | "openai"
+  | "deepseek"
+  | "gemini"
+  | "brave"
+  | "browserbase"
+  | PoolSlot,
   boolean
 >;
+/** One pooled provider as Settings shows it. Never carries a key. */
+export interface PoolStatusRow {
+  id: string;
+  name: string;
+  slot: PoolSlot | "gemini" | null;
+  keyPage: string;
+  note: string;
+  models: { model: string; score: number }[];
+  state: "ready" | "resting" | "rejected" | "no-key" | "off";
+  reason: string;
+}
 export interface API {
   state(): Promise<State>;
   read(path: string): Promise<TreeNode>;
@@ -819,6 +932,8 @@ export interface API {
     values: Settings;
     keys: KeyPresence;
     secureStorage: boolean;
+    /** The free pool's providers and whether each can be used right now. */
+    pool: PoolStatusRow[];
   }>;
   saveSettings(
     values: Settings,
@@ -856,6 +971,12 @@ export interface API {
   /** Read dropped paths in main; folders are walked and .zip members expanded. */
   attach(paths: string[]): Promise<Attachment[]>;
   releaseAttachments(ids: string[]): Promise<void>;
+  /**
+   * Put text on the system clipboard. Done in main because the page is
+   * denied every browser permission, clipboard writes included, which is
+   * why the copy buttons silently did nothing.
+   */
+  copyText(text: string): Promise<void>;
   /** Subscribe to streaming progress. Returns an unsubscribe function. */
   onStream(listener: (event: StreamEvent) => void): () => void;
 }
