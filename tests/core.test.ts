@@ -3365,6 +3365,155 @@ test("explore spreads surviving branches across models", async () => {
   assert.ok(run.result.branches.every((b: any) => b.workedBy));
   store.close();
 });
+test("best-first search works the first level whole, then only refinements of the leader", async () => {
+  const scores: Record<string, number> = {
+    a: 0.8,
+    b: 0.4,
+    c: 0.5,
+    "a tuned": 0.9,
+    "a cached": 0.85,
+  };
+  const next: Record<string, { name: string; sketch: string }[]> = {
+    a: [
+      { name: "a tuned", sketch: "tune the batch size" },
+      { name: "a cached", sketch: "put a cache in front" },
+    ],
+    b: [{ name: "b retried", sketch: "retry failed shards overnight" }],
+    c: [{ name: "c sharded", sketch: "shard by customer region" }],
+  };
+  const waves: string[][] = [];
+  let wave: string[] = [];
+  const run = await Engine.bestFirst({
+    roots: [
+      { name: "a", sketch: "dual write to both stores" },
+      { name: "b", sketch: "big bang cut over" },
+      { name: "c", sketch: "shadow read and compare" },
+    ],
+    depth: 2,
+    budget: 10,
+    work: async (c) => {
+      if (!wave.length) waves.push(wave);
+      wave.push(c.name);
+      await Promise.resolve();
+      wave = [];
+      return { score: scores[c.name], next: next[c.name] ?? [], value: c.name };
+    },
+  });
+  // Three roots, then the two refinements of the leader. The refinements of
+  // b and c are never paid for: their parents trail a by more than the margin.
+  assert.deepEqual(
+    run.worked.map((w) => w.value),
+    ["a", "b", "c", "a tuned", "a cached"],
+  );
+  assert.deepEqual(waves[0], ["a", "b", "c"], "the first level runs at once");
+  assert.deepEqual(run.pruned.map((p) => p.name).sort(), [
+    "b retried",
+    "c sharded",
+  ]);
+  assert.match(run.pruned[0].reason, /against a leader at 0\.80/);
+});
+test("best-first search stops at its budget, drops a restated refinement and never goes below its depth", async () => {
+  const run = await Engine.bestFirst({
+    roots: [
+      { name: "a", sketch: "dual write to both stores" },
+      { name: "b", sketch: "shadow read and compare" },
+    ],
+    depth: 2,
+    budget: 3,
+    work: async (c) => ({
+      score: c.name === "a" ? 0.7 : 0.69,
+      next: [
+        // The first restates root b; the others are new.
+        { name: "again", sketch: "shadow read and compare" },
+        {
+          name: c.name + " faster",
+          sketch:
+            c.name === "a"
+              ? "precompute checksums nightly"
+              : "sample one request in ten",
+        },
+        "not an idea",
+      ],
+      value: c.name,
+    }),
+  });
+  assert.equal(run.worked.length, 3, "two roots and one refinement");
+  assert.equal(run.worked[2].parent, "a", "the leader's refinement goes first");
+  assert.equal(run.worked[2].depth, 2);
+  const reasons = run.pruned.map((p) => p.reason).join("; ");
+  assert.match(reasons, /restates a branch/);
+  assert.match(reasons, /budget was spent/);
+  // Depth 1 never asks for or queues refinements.
+  const flat = await Engine.bestFirst({
+    roots: [
+      { name: "a", sketch: "one" },
+      { name: "b", sketch: "two" },
+    ],
+    depth: 1,
+    budget: 2,
+    work: async (c) => ({
+      score: 0.5,
+      next: [{ name: "x", sketch: "should be ignored entirely" }],
+      value: c.name,
+    }),
+  });
+  assert.equal(flat.worked.length, 2);
+  assert.equal(flat.pruned.length, 0);
+});
+test("explore with depth works refinements through real delegates and refuses before spending when the limit has no room", async () => {
+  const branch = (n: string, confidence: number, next: unknown[] = []) =>
+    JSON.stringify({
+      approach: n,
+      plan: ["s"],
+      risks: ["r"],
+      cost: "a day",
+      killer: "k",
+      confidence,
+      next,
+    });
+  const { store, engine, requests } = fixture([
+    {
+      text: branch("dual write", 0.8, [
+        { name: "dual write with backfill", sketch: "backfill old rows first" },
+      ]),
+    },
+    {
+      text: branch("big bang", 0.3, [
+        { name: "big bang at night", sketch: "cut over during low traffic" },
+      ]),
+    },
+    { text: branch("dual write with backfill", 0.9) },
+  ]);
+  const s = store.newSession("", false);
+  const input = {
+    question: "How should we migrate?",
+    approaches: [
+      { name: "dual write", sketch: "write to both stores" },
+      { name: "big bang", sketch: "cut over in one maintenance window" },
+    ],
+    role: "worker",
+    depth: 2,
+  };
+  const run = await engine.explore(s, input);
+  assert.equal(run.count, 3);
+  assert.equal(requests.length, 3, "the weak branch's refinement is not run");
+  const result = run.result as any;
+  assert.equal(result.leader, "dual write with backfill");
+  assert.equal(result.branches[2].refines, "dual write");
+  assert.equal(result.branches[0].next, undefined);
+  assert.deepEqual(
+    result.notWorked.map((p: any) => p.name),
+    ["big bang at night"],
+  );
+  // The refinement is handed the plan it grew from.
+  assert.match(JSON.stringify(requests[2].messages), /parent/);
+  await assert.rejects(
+    () => engine.explore(s, input, undefined, 1),
+    /delegation limit/,
+  );
+  assert.equal(requests.length, 3, "nothing was spent on the refused call");
+  store.close();
+});
 test("ideation runs every model in parallel and merges what they agree on", async () => {
   const ideas = (xs: string[]) =>
     JSON.stringify({ ideas: xs.map((i) => ({ idea: i, why: "because" })) });

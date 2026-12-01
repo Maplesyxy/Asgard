@@ -277,7 +277,7 @@ export const IDEA_SCHEMA = {
 export const EXPLORE: ToolDefinition = {
   name: "explore",
   description:
-    "Branch: name two to four candidate approaches to the same problem and have each worked out independently and in parallel, then compare them. Each branch is costed and scored on the same axes, so you can commit with the alternatives written down rather than reasoning about them one at a time in your head. Use it for a decision with real alternatives; do not use it when there is only one sensible approach.",
+    "Branch: name two to four candidate approaches to the same problem and have each worked out independently and in parallel, then compare them. Each branch is costed and scored on the same axes, so you can commit with the alternatives written down rather than reasoning about them one at a time in your head. Use it for a decision with real alternatives; do not use it when there is only one sensible approach. For a problem you improve step by step, set `depth` above 1: each worked branch proposes refinements, and only refinements of the strongest branches are worked, best first, until the branch budget is spent. Branches that cannot catch the leader are dropped unworked and listed.",
   input_schema: {
     type: "object",
     properties: {
@@ -307,6 +307,20 @@ export const EXPLORE: ToolDefinition = {
         type: "string",
         description: "Role to work the branches. Defaults to worker.",
       },
+      depth: {
+        type: "integer",
+        minimum: 1,
+        maximum: 3,
+        description:
+          "Levels of refinement. 1 (the default) compares the approaches once. 2 or 3 searches best-first below them.",
+      },
+      maxBranches: {
+        type: "integer",
+        minimum: 2,
+        maximum: 10,
+        description:
+          "Most branches to work in total when depth is above 1. Defaults to the approaches plus two per extra level.",
+      },
     },
     required: ["question", "approaches"],
     additionalProperties: false,
@@ -329,6 +343,40 @@ export const BRANCH_SCHEMA = {
   },
   required: ["approach", "plan", "risks", "cost", "killer", "confidence"],
   additionalProperties: false,
+};
+/** A branch in a search deeper than one level also names what to try next. */
+export const BRANCH_SCHEMA_DEEP = {
+  ...BRANCH_SCHEMA,
+  properties: {
+    ...BRANCH_SCHEMA.properties,
+    next: {
+      type: "array",
+      maxItems: 2,
+      description:
+        "Up to two refinements of this approach that would most raise its confidence, each different in what it actually does. Empty if none would.",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          sketch: { type: "string" },
+        },
+        required: ["name", "sketch"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: [...BRANCH_SCHEMA.required, "next"],
+};
+/** A refinement is not worked once its parent trails the leader by more. */
+export const BRANCH_MARGIN = 0.1;
+/** Refinements worked at once below the first level. */
+export const BRANCH_BEAM = 2;
+export type BranchIdea = { name: string; sketch: string };
+export type BranchCandidate = BranchIdea & {
+  depth: number;
+  parent?: string;
+  /** The most this branch is expected to score: its parent's score. */
+  bound: number;
 };
 /**
  * One pre-registered experiment against a declared hypothesis set.
@@ -2292,11 +2340,14 @@ export class Engine {
                 throw new Error(
                   "Branching is switched off for this turn, so explore is unavailable.",
                 );
-              const run = await this.explore(s, tc.input, emit);
-              if (delegated + run.count > set.delegationLimit)
-                throw new Error(
-                  `That many branches would pass the delegation limit (${set.delegationLimit} sub-tasks per turn).`,
-                );
+              // The room is handed in so the limit is checked before any
+              // branch is paid for, not after all of them have run.
+              const run = await this.explore(
+                s,
+                tc.input,
+                emit,
+                set.delegationLimit - delegated,
+              );
               delegated += run.count;
               totalTokens += run.tokens;
               totalCost += run.cost;
@@ -2847,7 +2898,13 @@ export class Engine {
    * parallel against the same scoring schema, then handed back side by side.
    * The orchestrator commits; the branches it did not take stay on disk.
    */
-  async explore(s: Session, input: unknown, emit?: Emit) {
+  async explore(
+    s: Session,
+    input: unknown,
+    emit?: Emit,
+    /** Sub-tasks this turn may still start; checked before anything is spent. */
+    room = Infinity,
+  ) {
     const a = z
       .object({
         question: z.string().trim().min(1).max(8000),
@@ -2864,6 +2921,8 @@ export class Engine {
           .min(2)
           .max(4),
         role: z.string().max(40).optional(),
+        depth: z.number().int().min(1).max(3).optional(),
+        maxBranches: z.number().int().min(2).max(10).optional(),
       })
       .strict()
       .parse(input);
@@ -2877,6 +2936,17 @@ export class Engine {
       throw new Error(
         "These approaches are the same idea in different words, so branching them would learn nothing. Propose approaches that differ in what they actually do.",
       );
+    if (kept.length > room)
+      throw new Error(
+        `That many branches would pass the delegation limit (${this.settings.get().delegationLimit} sub-tasks per turn).`,
+      );
+    const depth = a.depth ?? 1;
+    const budget = Math.min(
+      depth === 1
+        ? kept.length
+        : (a.maxBranches ?? kept.length + 2 * (depth - 1)),
+      room,
+    );
     // Branches span models where more than one is available: the same model
     // working every branch tends to make them rhyme.
     const available = this.availableRoles(s);
@@ -2889,33 +2959,61 @@ export class Engine {
     const pick = (i: number) =>
       (spread.length ? spread[i % spread.length] : available[0])?.id ??
       "worker";
-    const branches = await Promise.all(
-      kept.map((approach, i) =>
-        this.delegateTask(
+    let started = 0,
+      tokens = 0,
+      cost = 0;
+    const plans = new Map<string, unknown>();
+    const search = await Engine.bestFirst({
+      roots: kept,
+      depth,
+      budget,
+      work: async (c) => {
+        const b = await this.delegateTask(
           s,
           {
-            role: pick(i),
-            label: approach.name,
-            task: `Work out this one approach to the decision and score it honestly. Do not compare it to the alternatives -- you cannot see them, and another worker is handling each. Approach: ${approach.name} — ${approach.sketch}`,
+            role: pick(started++),
+            label: c.name,
+            task:
+              (c.parent
+                ? `Refine one approach to the decision and score the refined version honestly. "parent" is the approach it grew from, already worked out: keep what holds, and change what this refinement names. `
+                : "Work out this one approach to the decision and score it honestly. ") +
+              `Do not compare it to the alternatives -- you cannot see them, and another worker is handling each. Approach: ${c.name} — ${c.sketch}`,
             input: JSON.stringify({
               decision: a.question,
               context: a.context ?? "",
+              ...(c.parent ? { parent: plans.get(c.parent) } : {}),
             }),
-            schema: BRANCH_SCHEMA,
+            schema: depth > 1 ? BRANCH_SCHEMA_DEEP : BRANCH_SCHEMA,
           },
           emit,
-        ),
-      ),
+        );
+        tokens += b.tokens;
+        cost += b.cost;
+        const value = (b.result.result ?? {}) as Record<string, unknown>;
+        plans.set(c.name, value);
+        const { next, ...scored } = value;
+        return {
+          score: typeof value.confidence === "number" ? value.confidence : 0,
+          next: c.depth < depth && Array.isArray(next) ? next : [],
+          value: { ...scored, workedBy: b.result.role },
+        };
+      },
+    });
+    const compared = search.worked.map((w) =>
+      depth === 1
+        ? w.value
+        : {
+            ...w.value,
+            depth: w.depth,
+            ...(w.parent ? { refines: w.parent } : {}),
+          },
     );
-    const compared = branches.map((b, i) => ({
-      ...(b.result.result as object),
-      workedBy: branches[i].result.role,
-    }));
+    const leader = [...search.worked].sort((x, y) => y.score - x.score)[0];
     const transcript = this.sidechain(
       s,
       "explore",
       a.question.slice(0, 60),
-      JSON.stringify({ compared, merged }, null, 2),
+      JSON.stringify({ compared, merged, notWorked: search.pruned }, null, 2),
     );
     return {
       result: {
@@ -2927,14 +3025,126 @@ export class Engine {
               note: "Those approaches restated one already being worked, so they were merged rather than branched.",
             }
           : {}),
+        ...(depth > 1
+          ? {
+              leader: leader?.name,
+              notWorked: search.pruned,
+              scoring:
+                "Scores are each worker's own confidence, not a measurement. Where the leader can be tested, test it before relying on it.",
+            }
+          : {}),
         transcript,
         instruction:
           "Commit to one branch and say why, naming the strongest reason against it.",
       },
-      tokens: branches.reduce((n, b) => n + b.tokens, 0),
-      cost: branches.reduce((n, b) => n + b.cost, 0),
-      count: branches.length,
+      tokens,
+      cost,
+      count: search.worked.length,
     };
+  }
+  /**
+   * Best-first search over branches, so the fewest are worked.
+   *
+   * The first level is worked whole and in parallel: nothing is known about
+   * the approaches yet, so there is nothing to rank them by. Below it, a
+   * refinement is expected to score about what its parent did, so the queue
+   * is ordered by the parent's score and the top few are worked at a time. A
+   * refinement whose parent trails the best score so far by more than the
+   * margin is dropped unworked: improving a weak branch a little does not
+   * catch the leader. The search stops when the budget is spent or nothing
+   * worth working is left, and says what it left out and why.
+   */
+  static async bestFirst<V>(o: {
+    roots: BranchIdea[];
+    depth: number;
+    budget: number;
+    margin?: number;
+    beam?: number;
+    work: (
+      c: BranchCandidate,
+    ) => Promise<{ score: number; next: unknown[]; value: V }>;
+  }) {
+    const margin = o.margin ?? BRANCH_MARGIN;
+    const beam = o.beam ?? BRANCH_BEAM;
+    const text = (x: BranchIdea) => `${x.name} ${x.sketch}`;
+    const seen: BranchIdea[] = [...o.roots];
+    let frontier: BranchCandidate[] = o.roots.map((r) => ({
+      ...r,
+      depth: 1,
+      bound: 1,
+    }));
+    const worked: (BranchCandidate & { score: number; value: V })[] = [];
+    const pruned: { name: string; refines?: string; reason: string }[] = [];
+    const drop = (c: BranchCandidate, reason: string) =>
+      pruned.push({
+        name: c.name,
+        ...(c.parent ? { refines: c.parent } : {}),
+        reason,
+      });
+    while (frontier.length && worked.length < o.budget) {
+      const best = Math.max(-Infinity, ...worked.map((w) => w.score));
+      const live: BranchCandidate[] = [];
+      for (const c of frontier)
+        if (c.bound + margin < best)
+          drop(
+            c,
+            `its parent scored ${c.bound.toFixed(2)} against a leader at ${best.toFixed(2)}`,
+          );
+        else live.push(c);
+      // Stable sort: equal bounds keep the order they were proposed in.
+      live.sort((x, y) => y.bound - x.bound);
+      const firstLevel = live.filter((c) => c.depth === 1);
+      const wave = (firstLevel.length ? firstLevel : live.slice(0, beam)).slice(
+        0,
+        o.budget - worked.length,
+      );
+      frontier = live.filter((c) => !wave.includes(c));
+      if (!wave.length) break;
+      const results = await Promise.all(wave.map((c) => o.work(c)));
+      results.forEach((r, i) => {
+        const c = wave[i];
+        const score = Math.min(1, Math.max(0, Number(r.score) || 0));
+        worked.push({ ...c, score, value: r.value });
+        if (c.depth >= o.depth) return;
+        const ideas = r.next
+          .filter(
+            (n): n is BranchIdea =>
+              !!n &&
+              typeof (n as BranchIdea).name === "string" &&
+              typeof (n as BranchIdea).sketch === "string",
+          )
+          .slice(0, 2)
+          .map((n) => ({
+            name: n.name.trim().slice(0, 80),
+            sketch: n.sketch.trim().slice(0, 600),
+          }))
+          .filter((n) => n.name && n.sketch);
+        for (const idea of ideas) {
+          const child = {
+            ...idea,
+            depth: c.depth + 1,
+            parent: c.name,
+            bound: score,
+          };
+          // The same mechanical test that merges the opening approaches.
+          if (Engine.distinct([...seen, idea], text).kept.length <= seen.length)
+            drop(child, "restates a branch already worked or queued");
+          else {
+            seen.push(idea);
+            frontier.push(child);
+          }
+        }
+      });
+    }
+    const best = Math.max(-Infinity, ...worked.map((w) => w.score));
+    for (const c of frontier)
+      drop(
+        c,
+        c.bound + margin < best
+          ? `its parent scored ${c.bound.toFixed(2)} against a leader at ${best.toFixed(2)}`
+          : "the branch budget was spent",
+      );
+    return { worked, pruned };
   }
   /**
    * Run one pre-registered experiment and fold the result into the research

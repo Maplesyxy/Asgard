@@ -32,6 +32,7 @@ Add to it the moment you notice something you are not fixing now. Say what would
 | 20 | 2026-12-01 | Packaging | An installed build older than the data it opens now stops with a plain message, but only builds from 2026.12.1 on have that message; the installer is unsigned and not notarized | Nothing to do for old builds beyond replacing them; signing needs a Developer ID |
 | 21 | 2026-12-01 | Engine | `engine.ts` is over 5,200 lines | Split by domain along the lines of the design docs, with no behaviour change |
 | 22 | 2026-12-01 | Self-improvement | Doc gardening has only ever run its scan. No agent run has been made on a `docs` gap, and its result is an in-app proposal: nothing opens a pull request on the GitHub remote | One real `docs` run, read the proposal; decide whether a proposal should also be pushed as a branch and PR |
+| 23 | 2026-12-01 | Subagents | Best-first `explore` steers by each worker's self-reported confidence and has never run on a real turn; nothing shows it reaches as good a branch as working the whole tree | One live run on a real step-by-step problem; then score branches with a measured probe where execution is on, and compare against the full tree on a small case |
 
 ## Closed
 
