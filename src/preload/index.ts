@@ -13,6 +13,7 @@ const api: API = {
   saveSettings: (values, keys) => call("saveSettings", { values, keys }),
   newSession: (project, isPrivate) =>
     call("newSession", { project, isPrivate }),
+  openSkillGraph: () => call("openSkillGraph"),
   setPrivate: (id, value) => call("setPrivate", { id, value }),
   send: (r) => call("send", r),
   cancel: () => call("cancel"),

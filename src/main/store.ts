@@ -236,6 +236,9 @@ export class Store {
     }
   }
   project(name: string) {
+    // An existing project may be named by its path, which is what sessions
+    // carry and the picker hands back, as well as by its title.
+    if (/^\/projects\/[^/]+$/.test(name) && this.get(name)) return name;
     const slug = name
       .trim()
       .toLowerCase()

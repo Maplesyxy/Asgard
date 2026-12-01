@@ -7,6 +7,7 @@ import {
   safeStorage,
   session,
   dialog,
+  shell,
 } from "electron";
 import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,6 +17,7 @@ import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
 import {
+  Consent,
   ConsentRequest,
   Path,
   PROVIDERS,
@@ -53,7 +55,8 @@ else if (process.env.ASGARD_USER_DATA)
 let store: Store,
   engine: Engine,
   improver: Improver | null = null,
-  win: BrowserWindow | null = null;
+  win: BrowserWindow | null = null,
+  graphWin: BrowserWindow | null = null;
 let quitting = false;
 /** Set when an applied improvement has been rebuilt and wants a restart. */
 let restartWanted = false;
@@ -201,7 +204,7 @@ app.whenReady().then(() => {
   // wants in full, and defaults to refusing: the dialog is reached when a
   // page the agent just read could be the thing asking. Shared by the engine
   // and the improver so there is exactly one of these in the app.
-  const askUser = async (request: ConsentRequest): Promise<boolean> => {
+  const askUser = async (request: ConsentRequest): Promise<Consent> => {
     {
       if (!win) return false;
       win.show();
@@ -214,7 +217,20 @@ app.whenReady().then(() => {
               ? "Start the agent"
               : request.kind === "push-docs"
                 ? "Push and open it"
-                : "Spend it";
+                : request.kind === "web-private"
+                  ? "Send it"
+                  : request.kind === "skill-graph-add"
+                    ? "Add it"
+                    : request.kind === "skill-graph-curate"
+                      ? "Write it"
+                      : "Spend it";
+      // A command on the user's files gets a third answer: run this one and
+      // stop asking for the conversation. Nothing else does; "always" would
+      // mean something different for each of them.
+      const always =
+        request.kind === "run-command"
+          ? ["Run and don't ask again this conversation"]
+          : [];
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
         title: request.title,
@@ -222,12 +238,12 @@ app.whenReady().then(() => {
         // Every prompt says the same three things: what it wants, how it will
         // do it, and what refusing costs. Refusing is always the default.
         detail: `${request.detail}\n\nIf you decline: ${request.ifDeclined}`,
-        buttons: ["Don't", proceed],
+        buttons: ["Don't", proceed, ...always],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
       });
-      return response === 1;
+      return response === 2 ? "always" : response === 1;
     }
   };
   const clients = new Clients(settings);
@@ -250,7 +266,8 @@ app.whenReady().then(() => {
   improver = new Improver({
     store,
     settings,
-    consent: askUser,
+    // The improver's prompts are yes or no; it never offers "always".
+    consent: async (request) => (await askUser(request)) !== false,
     trialFile: join(data, "improve-trial.json"),
     // The supervisor: the deep tier, which is the strongest model there is a
     // key for, reads a change before it is applied without the user.
@@ -485,6 +502,44 @@ app.whenReady().then(() => {
       return store.newSession(v.project, v.isPrivate);
     },
   );
+  // The skill graph's own page (a static file in the graph folder, scripts
+  // from its own `static/`), in a window with no bridge and no Node: it is
+  // a document, not part of the app. Links out of it open in the user's
+  // browser rather than navigating the window, which is what the page's
+  // author intended (every link is a repository or a reference site).
+  handler("openSkillGraph", z.undefined(), () => {
+    const why = engine.skillGraph.whyNot();
+    if (why) return { opened: false, reason: why };
+    if (graphWin && !graphWin.isDestroyed()) {
+      graphWin.focus();
+      return { opened: true, reason: "" };
+    }
+    graphWin = new BrowserWindow({
+      width: 1280,
+      height: 860,
+      title: "Skill graph",
+      backgroundColor: "#0e1116",
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+    const external = (url: string) =>
+      /^https?:\/\//.test(url) && void shell.openExternal(url);
+    graphWin.webContents.setWindowOpenHandler(({ url }) => {
+      external(url);
+      return { action: "deny" };
+    });
+    graphWin.webContents.on("will-navigate", (e, url) => {
+      e.preventDefault();
+      external(url);
+    });
+    graphWin.on("closed", () => (graphWin = null));
+    void graphWin.loadURL(engine.skillGraph.pageUrl());
+    return { opened: true, reason: "" };
+  });
   handler(
     "setPrivate",
     z.object({ id: z.string().uuid(), value: z.boolean() }).strict(),

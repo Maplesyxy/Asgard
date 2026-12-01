@@ -288,6 +288,13 @@ export const SettingsSchema = z
      * boring ones is small and personal.
      */
     allowedCommands: z.array(z.string().trim().min(1).max(120)).max(60),
+    /**
+     * The local repo skill graph: a folder holding `tools/query.py` and a
+     * `.venv`. Blank means `~/Documents/claude_projects/repo-skill-graph`
+     * when that exists. The `skill_graph` tool and the rail button are
+     * offered only while the folder is usable.
+     */
+    skillGraphDir: z.string().trim().max(400),
     /** Reading public web pages. Off by default; never allowed in a private chat. */
     webAccess: z.boolean(),
     /**
@@ -421,6 +428,7 @@ export const DEFAULT_SETTINGS: Settings = {
   commandNetwork: true,
   commandPath: "",
   allowedCommands: [],
+  skillGraphDir: "",
   webAccess: false,
   pageFetcher: "direct",
   browserbaseProject: "",
@@ -889,7 +897,15 @@ export interface ConsentRequest {
     | "improve-run"
     | "push-docs"
     | "spend-turn"
-    | "spend-day";
+    | "spend-day"
+    // The model wants to send an address or a search query out while private
+    // memory is in this turn's context. The address is shown verbatim.
+    | "web-private"
+    // Adding a repository or a website to the local skill graph, and setting
+    // a verdict that makes an entry recommendable. The user asked to be asked
+    // every time.
+    | "skill-graph-add"
+    | "skill-graph-curate";
   /** What is being asked for, in a few words. */
   title: string;
   /** How it will go about it, concretely. */
@@ -900,6 +916,12 @@ export interface ConsentRequest {
   spent?: number;
   limit?: number;
 }
+/**
+ * The answer to a consent request. `"always"` is offered only for
+ * `run-command`: run this one and stop asking for the rest of the
+ * conversation. Everything else is yes or no, and no is the default.
+ */
+export type Consent = boolean | "always";
 export type KeyPresence = Record<
   | "anthropic"
   | "openai"
@@ -940,6 +962,11 @@ export interface API {
     keys: Partial<Record<keyof KeyPresence, string>>,
   ): Promise<void>;
   newSession(project: string, isPrivate: boolean): Promise<Session>;
+  /**
+   * Opens the local skill graph page in its own sandboxed window. Says why
+   * when it cannot (no folder, no page).
+   */
+  openSkillGraph(): Promise<{ opened: boolean; reason: string }>;
   /** Locks or unlocks a chat to Claude. Works in both directions. */
   setPrivate(id: string, value: boolean): Promise<{ private: boolean }>;
   send(req: SendInput): Promise<Session>;

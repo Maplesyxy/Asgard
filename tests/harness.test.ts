@@ -43,7 +43,15 @@ function rig(
 ) {
   const store = new Store(":memory:");
   const settings = new SettingsStore(store, secure);
-  settings.save({ ...DEFAULT_SETTINGS, ...overrides }, keys);
+  settings.save(
+    {
+      ...DEFAULT_SETTINGS,
+      // Not the real graph folder, whatever is on this machine.
+      skillGraphDir: join(tmpdir(), "asgard-no-such-skill-graph"),
+      ...overrides,
+    },
+    keys,
+  );
   const requests: ModelRequest[] = [];
   const transport: Transport = {
     async complete(req) {
@@ -1131,7 +1139,7 @@ test("a headless turn cannot approve anything: a command on the user's files is 
   });
   assert.equal(res.status, 200);
   assert.deepEqual(log, [], "the default consent answer is no");
-  assert.match(JSON.stringify(h.requests[1].messages), /declined to trust/);
+  assert.match(JSON.stringify(h.requests[1].messages), /declined this command/);
   await h.close();
 });
 

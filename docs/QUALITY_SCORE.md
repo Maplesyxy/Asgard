@@ -32,6 +32,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | Subagents, councils, research | **C** | ~17 delegation and ~10 council test titles; hand-over tested | No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked) |
 | Context, caching, compaction | **B** | ~21 test titles; cache rate observed in live evals | Stepped clearing and digest compaction are new and tested only; server-side context editing is still the open item (tracked) |
 | Skills | **C** | 1 test title | Thinly tested |
+| Skill graph | **C** | 3 test titles with a stub runner (command lines, consent on add and curate, tool offering, project paths) | The graph's Python tools have never been run from the app; the map window never opened |
 | Script tool | **C** | 7 test titles | Off unless execution is on; no recorded live run |
 | Self-improvement | **C** | ~10 test titles, including trial and rollback on a real temporary git repository | No recorded run on a real gap; the coding agent runs with the user's permissions, not in an OS sandbox (tracked) |
 | Headless | **B** | 4 tests; health, token, Origin refusal and exit-on-parent-death probed live 2026-12-01 | No real turn has been sent through it; nothing consumes it yet |
@@ -54,6 +55,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 
 | Date | Change |
 | --- | --- |
+| 2026-12-01 | Skill graph added (C). Execution sandbox and web held at B: the trust-once gate became a per-command prompt with `always`, and the web under private memory asks instead of refusing; both tested, neither seen in the built app yet. Renderer: new-chat dialog removed, chats sorted by activity and grouped by recency, project filter and picker; still D, no renderer test. |
 | 2026-12-01 | Free pool C to B: keyless gateway exercised live, Settings card seen rendered and working. |
 | 2026-12-01 | Doc gardening added under self-improvement (still C: scan tested and run on this repository, no agent run). |
 | 2026-12-01 | First scoring. Added domains: free pool (C), headless (B). Context and caching held at B with new untested-live parts. |

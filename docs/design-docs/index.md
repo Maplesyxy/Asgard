@@ -11,8 +11,9 @@ Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.
 | Doc | Covers | Tests | Live | Reviewed |
 | --- | --- | --- | --- | --- |
 | [privacy-boundary](privacy-boundary.md) | Private memory, sealed replies, who may receive what | yes | not recorded; audited 2026-10-30 | 2026-12-01 |
-| [consent-and-spend](consent-and-spend.md) | The one consent seam, per-call spend holds, daily ceiling | yes | not recorded | 2026-12-01 |
-| [execution-and-web](execution-and-web.md) | Sandbox scopes, the three gates, page fetch, search, Browserbase | yes; sandbox tests run real commands | sandbox: yes (in tests). Browserbase: never | 2026-12-01 |
+| [consent-and-spend](consent-and-spend.md) | The one consent seam, the `always` answer, per-call spend holds, daily ceiling | yes | not recorded | 2026-12-01 |
+| [execution-and-web](execution-and-web.md) | Sandbox scopes, per-command consent, the web under private memory, page fetch, search, Browserbase | yes; sandbox tests run real commands | sandbox: yes (in tests). Per-command prompt and web-private prompt: never in the built app. Browserbase: never | 2026-12-01 |
+| [skill-graph](skill-graph.md) | The user's local repo and website graph as a tool: query, add, curate, the map window | yes, with a stub runner | never; the graph's own tools not yet run from the app | 2026-12-01 |
 | [tiers-and-routing](tiers-and-routing.md) | Deep/quick/worker, self-triage, latency; one loop and the advisor mesh removed 2026-12-01 | yes | evals 2026-10-30 and 2026-10-31; mesh 2026-10-31 | 2026-12-01 |
 | [free-pool](free-pool.md) | Pooled free-tier providers, floors, failover, one key each | yes, against stand-in endpoints | keyless gateway: 2026-12-01 (one test call in the built app). Keyed providers: never, ids unconfirmed | 2026-12-01 |
 | [reasoning-loop](reasoning-loop.md) | ReAct check, capability switches, auto-loop, reviewer checks | yes | reviewer checks: never | 2026-12-01 |

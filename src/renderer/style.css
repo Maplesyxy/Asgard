@@ -267,6 +267,40 @@ label input[type="checkbox"] {
 .rail-search input:focus-visible {
   outline: none;
 }
+/* Project chips: a filter on the list, not navigation. */
+.project-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 2px;
+}
+.project-filter button {
+  padding: 2px 8px;
+  border-radius: 20px;
+  border: 1px solid var(--line-soft);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.project-filter button.on {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+/* The topbar picker on an empty chat, shaped like the project label it replaces. */
+.title select.project {
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--input-bg);
+  cursor: pointer;
+  width: auto;
+  padding-right: 10px;
+}
+.title .project-name {
+  width: 160px;
+  padding: 2px 8px;
+  border-radius: 20px;
+  font-size: 10.5px;
+}
 .chats {
   flex: 1;
   overflow-y: auto;

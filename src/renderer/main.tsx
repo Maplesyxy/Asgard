@@ -120,17 +120,30 @@ const shortModel = (id: string) =>
           : id;
 const clock = (at: string) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-/** Today / Yesterday / the date, for grouping the chat list. */
-function dayLabel(date: string) {
-  const today = new Date();
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  if (date === iso(today)) return "Today";
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  if (date === iso(yesterday)) return "Yesterday";
-  return new Date(date + "T00:00:00").toLocaleDateString([], {
+/** When a chat last moved: its last message, or the day it was opened. */
+const lastActive = (s: Session) =>
+  new Date(s.messages.at(-1)?.at ?? s.date + "T00:00:00").getTime();
+/**
+ * Today / Yesterday / Previous 7 days / Previous 30 days / the month, the
+ * way a chat list is grouped by recency rather than by calendar day.
+ */
+function recencyLabel(at: number) {
+  const midnight = (t: number) => {
+    const d = new Date(t);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  };
+  const days = Math.round((midnight(Date.now()) - midnight(at)) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days <= 7) return "Previous 7 days";
+  if (days <= 30) return "Previous 30 days";
+  const when = new Date(at);
+  return when.toLocaleDateString([], {
     month: "long",
-    day: "numeric",
+    ...(when.getFullYear() === new Date().getFullYear()
+      ? {}
+      : { year: "numeric" }),
   });
 }
 /** Flatten a markdown child tree back to the text it was built from. */
@@ -1177,9 +1190,18 @@ function App() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
-    [project, setProject] = useState(""),
-    [privateNew, setPrivateNew] = useState(false),
-    [newDialog, setNewDialog] = useState(false),
+    // The project new chats open in: the last one used, remembered on this
+    // machine the way a last-used folder is. The topbar picker changes it.
+    [project, setProjectState] = useState(() => {
+      try {
+        return localStorage.getItem("asgard.project") ?? "";
+      } catch {
+        return "";
+      }
+    }),
+    [projectFilter, setProjectFilter] = useState(""),
+    [namingProject, setNamingProject] = useState(false),
+    [projectName, setProjectName] = useState(""),
     [text, setText] = useState(""),
     [route, setRoute] = useState<Route>("auto"),
     [attached, setAttached] = useState<Attachment[]>([]),
@@ -1487,7 +1509,7 @@ function App() {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setNewDialog(true);
+        void newChatRef.current();
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -1537,14 +1559,57 @@ function App() {
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, 280) + "px";
   }, [text, screen, active]);
+  // The keyboard shortcut is bound once, so it reaches the current closure
+  // through a ref rather than a stale one.
+  const newChatRef = useRef(newSession);
+  newChatRef.current = newSession;
+  function setProject(p: string) {
+    setProjectState(p);
+    try {
+      localStorage.setItem("asgard.project", p);
+    } catch {
+      // Remembering the project is a convenience; the chat opens either way.
+    }
+  }
+  /**
+   * One click, the way Claude does it: the chat opens in the current project,
+   * an empty open chat in that project is reused rather than duplicated, and
+   * the previous chat is left open (quitting compacts it). The private lock is
+   * set afterwards from the topbar pill.
+   */
   async function newSession() {
     await run(async () => {
-      if (session && !session.ended && session.messages.length)
-        await api.endSession(session.id);
-      const s = await api.newSession(project, privateNew);
+      const empty = state.sessions.find(
+        (s) => !s.ended && !s.messages.length && s.project === project,
+      );
+      const s = empty ?? (await api.newSession(project, false));
+      setProject(s.project);
       await refresh();
       setActive(s.id);
-      setNewDialog(false);
+      setScreen("chat");
+      composer.current?.focus();
+    });
+  }
+  /**
+   * The picker on an empty chat. A session's project is fixed when it is
+   * made, so an empty chat is moved by replacing it. "New project" asks for a
+   * name inline; Electron has no window.prompt.
+   */
+  async function pickProject(value: string) {
+    if (value === "__new") {
+      setProjectName("");
+      setNamingProject(true);
+      return;
+    }
+    setNamingProject(false);
+    await run(async () => {
+      const wasPrivate = session?.private ?? false;
+      if (session && !session.ended && !session.messages.length)
+        await api.deleteSession(session.id);
+      const s = await api.newSession(value, wasPrivate);
+      setProject(s.project);
+      await refresh();
+      setActive(s.id);
       setScreen("chat");
       composer.current?.focus();
     });
@@ -1557,7 +1622,7 @@ function App() {
       const schema = jsonSchema.trim() ? JSON.parse(jsonSchema) : undefined;
       let s = session;
       if (!s || s.ended) {
-        s = await api.newSession(project, privateNew);
+        s = await api.newSession(project, false);
         setActive(s.id);
       }
       const ids = attached.filter((a) => a.included).map((a) => a.id);
@@ -1639,20 +1704,32 @@ function App() {
       if (messages[i].role === "user") return messages[i].content;
     return "";
   }
+  /** Every project, as [path, title]: the project folders plus any a chat names. */
+  const projects = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const n of state.nodes)
+      if (/^\/projects\/[^/]+$/.test(n.path)) titles.set(n.path, n.title);
+    for (const s of state.sessions)
+      if (s.project && !titles.has(s.project))
+        titles.set(s.project, initials(s.project));
+    return [...titles.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [state.nodes, state.sessions]);
   const chats = useMemo(() => {
     const q = chatQuery.trim().toLowerCase();
-    const matching = q
-      ? state.sessions.filter((s) => s.title.toLowerCase().includes(q))
-      : state.sessions;
+    const matching = state.sessions
+      .filter((s) => !q || s.title.toLowerCase().includes(q))
+      .filter((s) => !projectFilter || s.project === projectFilter)
+      .map((s) => ({ s, at: lastActive(s) }))
+      .sort((a, b) => b.at - a.at);
     const groups: { label: string; items: Session[] }[] = [];
-    for (const s of matching) {
-      const label = dayLabel(s.date);
+    for (const { s, at } of matching) {
+      const label = recencyLabel(at);
       const group = groups.find((g) => g.label === label);
       if (group) group.items.push(s);
       else groups.push({ label, items: [s] });
     }
     return groups;
-  }, [state.sessions, chatQuery]);
+  }, [state.sessions, chatQuery, projectFilter]);
   const dropHandlers = {
     onDragOver: (e: React.DragEvent) => {
       if (!e.dataTransfer.types.includes("Files")) return;
@@ -1832,10 +1909,8 @@ function App() {
           </div>
           <button
             className="new-chat"
-            onClick={() => {
-              setScreen("chat");
-              setNewDialog(true);
-            }}
+            disabled={busy}
+            onClick={() => void newSession()}
           >
             <Plus size={15} /> New chat
           </button>
@@ -1847,6 +1922,27 @@ function App() {
               onChange={(e) => setChatQuery(e.target.value)}
             />
           </label>
+          {projects.length > 0 && (
+            <div className="project-filter" aria-label="Filter by project">
+              <button
+                className={projectFilter ? "" : "on"}
+                onClick={() => setProjectFilter("")}
+              >
+                All
+              </button>
+              {projects.map(([path, title]) => (
+                <button
+                  key={path}
+                  className={projectFilter === path ? "on" : ""}
+                  onClick={() =>
+                    setProjectFilter(projectFilter === path ? "" : path)
+                  }
+                >
+                  {title}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div className="chats">
           {chats.map((group) => (
@@ -1942,6 +2038,19 @@ function App() {
             )}
           </button>
           <button
+            title="Open the local skill graph: vetted repositories and reference sites, drawn as a map"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const r = await api.openSkillGraph();
+                if (!r.opened)
+                  setError("The skill graph could not be opened: " + r.reason);
+              })
+            }
+          >
+            <GitBranch size={15} /> Skill graph
+          </button>
+          <button
             className={screen === "dashboard" ? "on" : ""}
             onClick={() => setScreen("dashboard")}
           >
@@ -1963,9 +2072,48 @@ function App() {
               : screen === "settings"
                 ? "Settings"
                 : "Usage"}
-            {screen === "chat" && session?.project && (
-              <span className="project">{initials(session.project)}</span>
-            )}
+            {screen === "chat" &&
+            (!session || (!session.ended && !session.messages.length)) ? (
+              namingProject ? (
+                <input
+                  autoFocus
+                  className="project-name"
+                  placeholder="Project name"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                  onBlur={() => setNamingProject(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setNamingProject(false);
+                    if (e.key === "Enter" && projectName.trim())
+                      void pickProject(projectName.trim());
+                  }}
+                />
+              ) : (
+                <select
+                  className="project picker"
+                  title="The project this chat belongs to. Changes apply while the chat is empty."
+                  value={project}
+                  disabled={busy}
+                  onChange={(e) => void pickProject(e.target.value)}
+                >
+                  <option value="">No project</option>
+                  {projects.map(([path, title]) => (
+                    <option key={path} value={path}>
+                      {title}
+                    </option>
+                  ))}
+                  {project && !projects.some(([p]) => p === project) && (
+                    <option value={project}>{initials(project)}</option>
+                  )}
+                  <option value="__new">New project…</option>
+                </select>
+              )
+            ) : screen === "chat" && session?.project ? (
+              <span className="project">
+                {projects.find(([p]) => p === session.project)?.[1] ??
+                  initials(session.project)}
+              </span>
+            ) : null}
             {screen === "chat" && session && !session.ended && (
               <button
                 className={"private-pill" + (session.private ? " on" : " off")}
@@ -2314,48 +2462,6 @@ function App() {
           notify={setNotice}
           onClose={() => setMemoryOpen(false)}
         />
-      )}
-      {newDialog && (
-        <div className="modal-backdrop" onClick={() => setNewDialog(false)}>
-          <section
-            className="modal narrow"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="modal-title">
-              <h2>New chat</h2>
-              <button onClick={() => setNewDialog(false)} aria-label="Close">
-                <X size={17} />
-              </button>
-            </div>
-            <p className="muted">
-              The current chat is compacted into memory before a new one starts.
-            </p>
-            <label>
-              Project (optional)
-              <input
-                autoFocus
-                placeholder="e.g. Asgard"
-                value={project}
-                onChange={(e) => setProject(e.target.value)}
-              />
-            </label>
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={privateNew}
-                onChange={(e) => setPrivateNew(e.target.checked)}
-              />
-              <LockKeyhole size={14} /> Private · Claude only
-            </label>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() => void newSession()}
-            >
-              Start chat
-            </button>
-          </section>
-        </div>
       )}
     </div>
   );
@@ -3329,14 +3435,16 @@ function SettingsView({
             <p className="muted">
               Commands run on this machine by default, in your home folder (or
               the working directory below), inside a sandbox that keeps keys,
-              browser data, messages and shell startup files out of reach. The
-              first command in a conversation asks whether you trust Asgard with
-              the folder; say yes once and the rest of that conversation runs
-              without asking. Web pages are digested by a worker before the
-              orchestrator sees them and are never fetched on a turn holding
-              private memory. Once a turn has read a page, any command it then
-              wants to run always asks — that pairing is how a web page ends up
-              running code.
+              browser data, messages and shell startup files out of reach. Each
+              command asks first, showing what will run, where, and what it is
+              for; answer &ldquo;run and don&rsquo;t ask again&rdquo; and the
+              rest of that conversation runs without asking. Commands on the
+              allowlist never ask. Web pages are digested by a worker before the
+              orchestrator sees them; on a turn holding private memory a fetch
+              or search asks you first, with the address shown, and a chat
+              locked to Claude never sends one. Once a turn has read a page, any
+              command it then wants to run always asks — that pairing is how a
+              web page ends up running code.
             </p>
             <div className="form-grid">
               {field("spendPerTurn", "Ask above $ per turn", "number")}
@@ -3397,6 +3505,28 @@ function SettingsView({
               credentials, browser data, Mail, Messages and shell startup files
               stay blocked by the sandbox, and the auto-loop is refused outright
               — approving a command needs someone at the keyboard.
+            </p>
+            <label className="field">
+              <span>
+                Skill graph folder — blank means
+                ~/Documents/claude_projects/repo-skill-graph
+              </span>
+              <input
+                type="text"
+                spellCheck={false}
+                placeholder="/Users/you/Documents/claude_projects/repo-skill-graph"
+                value={values.skillGraphDir}
+                onChange={(e) =>
+                  setValues({ ...values, skillGraphDir: e.target.value })
+                }
+              />
+            </label>
+            <p className="muted small">
+              Your local graph of vetted repositories and design-reference
+              sites. When the folder and its .venv exist, Astro gets a
+              skill_graph tool (querying runs freely; adding a repository or
+              site, or marking one recommendable, asks you first) and the rail
+              gets a button that opens the map.
             </p>
             <label className="checkbox">
               <input

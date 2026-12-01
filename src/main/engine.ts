@@ -15,6 +15,7 @@ import {
   Path,
   Provider,
   Role,
+  Consent,
   ConsentRequest,
   SendRequest,
   Session,
@@ -26,6 +27,7 @@ import {
 import { Attachments, StoredAttachment, slug } from "./attachments";
 import type { Gap, GapKind } from "../shared/types";
 import { Executor, RunResult } from "./executor";
+import { Curation, SkillGraph, WebsiteEntry } from "./skillgraph";
 import { SCRIPT, runScript, ToolFn } from "./script";
 import { skillsIndex, SKILLS_ROOT } from "./skills";
 import { searchBrave, SEARCH_LIMITS, SEARCH_NOTE } from "./search";
@@ -70,7 +72,9 @@ Reason in the open, interleaved with your actions. Before each tool call, say in
 
 You are one loop: the model that writes the plan is the one that carries it out. On a task that will take more than a couple of tool calls, write a short numbered plan in your text before the first batch, then revise it in later turns as results arrive -- change it when the results say to, and say so. Emit independent tool calls together in one batch; they run in parallel. SKILLS below are procedures the user wrote: when a task matches one, open it with tree_read before starting and follow it. Delegated and consulted models are handed your reasoning so far and return their own alongside their result; read their reasoning too, and treat a disagreement with yours as signal rather than noise.
 
-Research: scale effort to the question. A single fact is yours alone, in three to ten tool calls. A comparison is two to four researcher delegates with ten to fifteen calls each, briefed in one batch. A broad question is more delegates with clearly divided facets. A brief has four parts -- the objective, the output format, which sources or tools to use, and the boundary of the facet -- because a short brief makes delegates duplicate each other and leave gaps. Start wide, then narrow. Sequential work (code, a chain of reasoning, anything where each step depends on the last) stays with you: delegation pays only for independent facets. Cite only pages that were fetched this conversation, by you or a delegate; a search snippet is not a source, and a check removes any citation nobody fetched before the user sees it.`;
+Research: scale effort to the question. A single fact is yours alone, in three to ten tool calls. A comparison is two to four researcher delegates with ten to fifteen calls each, briefed in one batch. A broad question is more delegates with clearly divided facets. A brief has four parts -- the objective, the output format, which sources or tools to use, and the boundary of the facet -- because a short brief makes delegates duplicate each other and leave gaps. Start wide, then narrow. Sequential work (code, a chain of reasoning, anything where each step depends on the last) stays with you: delegation pays only for independent facets. Cite only pages that were fetched this conversation, by you or a delegate; a search snippet is not a source, and a check removes any citation nobody fetched before the user sees it.
+
+When the skill_graph tool is offered, the user keeps a local graph of vetted repositories and design-reference sites. Before building anything non-trivial, query it with what is being built, apply the closest entry's use_when note, and say which entry informed the approach. When the user points at a GitHub repository or a website as something to learn from, offer to add it: the add asks the user, and nothing is added unasked. After an add, read the triage it returns and curate the entry with a summary, three to eight reusable skills, a use_when note, caveats, the triage reasoning and a verdict. Never recommend or install an entry whose verdict is hold or fail.`;
 /** Follows ASTRO and the skills index; the approved rules come after it. */
 export const MEMORY_HEADER = "\n\nAPPROVED STANDING MEMORY:\n";
 /**
@@ -580,6 +584,11 @@ export const RUN: ToolDefinition = {
         type: "string",
         description: "Shell command, run with /bin/sh.",
       },
+      purpose: {
+        type: "string",
+        description:
+          "What running it achieves, in one sentence. The user approves each command by what it is for, so say the outcome, not the mechanics.",
+      },
       files: {
         type: "object",
         description:
@@ -590,7 +599,7 @@ export const RUN: ToolDefinition = {
         description: "Wall-clock limit, default 60000.",
       },
     },
-    required: ["command"],
+    required: ["command", "purpose"],
     additionalProperties: false,
   },
 };
@@ -638,6 +647,51 @@ export const SEARCH: ToolDefinition = {
       },
     },
     required: ["query"],
+    additionalProperties: false,
+  },
+};
+/**
+ * The user's local skill graph: vetted repositories and design-reference
+ * sites, each with a note on when to reach for it. Querying is local and
+ * free. Adding and curating ask the user, because the user said so, and the
+ * description says which is which so the model does not promise an add it
+ * cannot make.
+ */
+export const SKILL_GRAPH: ToolDefinition = {
+  name: "skill_graph",
+  description:
+    "The user's local graph of vetted GitHub repositories and design-reference websites, each with a note on when to use it and the sector it sits in. `query` before building anything non-trivial: it returns the closest entries with their use_when notes; apply one and say which informed the approach. `add_repo` (owner/repo) fetches, shallow-clones and scans a repository and files it with verdict hold; `add_website` files a site you and the user looked at as a design reference; `curate` writes an entry's summary, skills, use_when, caveats, triage and verdict after you have read its triage. Adding and curating ask the user first, so offer them rather than announcing them. Never recommend or install an entry whose verdict is hold or fail.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["query", "add_repo", "add_website", "curate"],
+      },
+      task: {
+        type: "string",
+        description: "query: what is being built, in one sentence.",
+      },
+      k: {
+        type: "integer",
+        description: "query: how many hits, 1 to 10. Default 5.",
+      },
+      repo: {
+        type: "string",
+        description: "add_repo: the repository as owner/repo.",
+      },
+      website: {
+        type: "object",
+        description:
+          "add_website: {name, url, summary, skills: [..], use_when, caveats?, notes?, topics?, sector?}. notes are the detailed observations and are embedded.",
+      },
+      curation: {
+        type: "object",
+        description:
+          "curate: {id, summary, skills: [3 to 8], use_when, install?, caveats?, triage, verdict: pass | pass-with-notes | hold | fail, sector?}. The id is the one add_repo returned.",
+      },
+    },
+    required: ["action"],
     additionalProperties: false,
   },
 };
@@ -980,8 +1034,20 @@ export class Engine {
      * Asks the user to approve one command. Injected so the engine stays
      * testable and so the only thing that can raise a dialog is main.
      */
-    public approve: (request: ConsentRequest) => Promise<boolean> = async () =>
+    public approve: (request: ConsentRequest) => Promise<Consent> = async () =>
       false,
+    /**
+     * The local skill graph. Its tools run through `executor`, so the sandbox
+     * and the one-runner rule both hold; see skillgraph.ts.
+     */
+    public skillGraph: SkillGraph = new SkillGraph(
+      () => settings.get().skillGraphDir,
+      (spec) => executor.run(spec),
+      () => ({
+        path: settings.get().commandPath,
+        network: settings.get().commandNetwork,
+      }),
+    ),
   ) {}
   /** Addresses fetched per session, by the model, a script or a delegate. */
   private fetchedUrls = new Map<string, Set<string>>();
@@ -1601,6 +1667,50 @@ export class Engine {
   private markPrivate(s: Session) {
     this.touchedPrivate.add(s.id);
   }
+  /** Sessions whose user allowed outbound web requests on the current turn. */
+  private webApproved = new Set<string>();
+  /**
+   * Addresses and queries are composed by the model, so on a turn holding
+   * private memory they are the one outbound channel nothing can filter.
+   * The first design refused them outright, which left a chat that had
+   * retrieved one private summary unable to reach the web at all. Now a
+   * locked chat still refuses -- the lock is the user saying nothing leaves
+   * -- and an unlocked one asks, with the address shown verbatim and the
+   * private nodes in play named. A yes holds for the rest of the turn, so a
+   * research turn is asked once rather than per page.
+   */
+  private async allowOutbound(
+    s: Session,
+    what: "fetch" | "search",
+    value: string,
+  ) {
+    if (!this.handlingPrivate(s)) return;
+    const noun = what === "fetch" ? "address" : "query";
+    if (s.private)
+      throw new Error(
+        `You locked this chat to Claude, so nothing may leave the machine -- including ${what === "fetch" ? "a request to a web server" : "a search query"}.`,
+      );
+    if (this.webApproved.has(s.id)) return;
+    const nodes = s.context.filter((n) => n.private).map((n) => n.path);
+    const inPlay = nodes.length
+      ? `(${nodes.slice(0, 6).join(", ")}${nodes.length > 6 ? ", ..." : ""})`
+      : "(a private node read by a tool this turn)";
+    const allowed = await this.approve({
+      kind: "web-private",
+      title:
+        what === "fetch"
+          ? "Fetch a web page while private memory is in context?"
+          : "Send a web search while private memory is in context?",
+      detail: `This turn has private memory in context ${inPlay}, and Astro wrote this ${noun} itself, so it could carry something from that memory:\n\n${value.slice(0, 1500)}\n\nOnly the ${noun} above leaves the machine. If you allow it, further web requests on this turn run without asking.`,
+      ifDeclined:
+        "Nothing leaves the machine. The turn continues and is told you declined, so it answers from what it has.",
+    });
+    if (!allowed)
+      throw new Error(
+        `You declined to send this ${noun} while private memory is in context, so nothing left the machine. Answer from what you have, or ask the user to put the question again on a turn without the private material.`,
+      );
+    this.webApproved.add(s.id);
+  }
   tool(s: Session, provider: Provider, name: string, input: unknown): unknown {
     // Only Claude may see private memory, so every other provider is held to
     // the same boundary the session itself enforces.
@@ -1958,14 +2068,16 @@ export class Engine {
               : []),
             // Offered whenever the session allows them, so the tool list --
             // part of the cached prefix -- does not change from turn to turn.
-            // A turn that is handling private memory is refused at dispatch
-            // instead (fetchUrl and search check), with the reason.
+            // A turn that is handling private memory asks the user at
+            // dispatch instead (`allowOutbound`), with the address shown.
             ...(set.webAccess && !s.private ? [FETCH] : []),
             // Searching needs its own key, so it is offered only when there
             // is one: a tool that always fails is worse than no tool.
             ...(set.webAccess && !s.private && this.settings.has("brave")
               ? [SEARCH]
               : []),
+            // Stable per machine: the folder either is or is not there.
+            ...(this.skillGraph.available() ? [SKILL_GRAPH] : []),
             ...(canConsult ? [CONSULT] : []),
             ...(provider === "claude" && tier === "quick" && !escalated
               ? [ESCALATE]
@@ -2274,6 +2386,14 @@ export class Engine {
               return {
                 id: tc.id,
                 content: await this.compress(s, "run", ran.result),
+                error: false,
+              };
+            }
+            if (tc.name === SKILL_GRAPH.name) {
+              const done = await this.skillGraphTool(s, tc.input, emit, auto);
+              return {
+                id: tc.id,
+                content: await this.compress(s, "skill_graph", done),
                 error: false,
               };
             }
@@ -3619,6 +3739,7 @@ export class Engine {
     const a = z
       .object({
         command: z.string().trim().min(1).max(20000),
+        purpose: z.string().trim().max(400).optional(),
         files: z.record(z.string().max(2000000)).optional(),
         timeoutMs: z.number().int().min(1000).max(600000).optional(),
       })
@@ -3647,28 +3768,32 @@ export class Engine {
         ? `Commands run in ${workspace} and can read and write your files. Keys, browser data, messages and shell startup files stay blocked by the sandbox${network ? ", and the network is available" : ", and there is no network"}.`
         : "It runs in a sandbox with no network and no access to your files or keys.";
     const allowlisted = Engine.preapproved(a.command, set.allowedCommands);
-    // Trust is asked once per conversation, the way a coding agent asks
-    // once per folder. The allowlist still lets a command through before
-    // that question has been put, and the web pairing below is never
-    // skipped by either.
+    // Every command on the user's files is put to the user, the way a coding
+    // agent asks: what will run, where, and what it is for. "Always" is the
+    // old trust-once answer, now given on demand rather than assumed by the
+    // first yes. The allowlist still passes without asking (it is the
+    // user's own list), and the web pairing below is never skipped by
+    // either.
     const trustKey = Engine.trustKey(s.id, workspace, network);
     if (scope === "home" && !this.trusted.has(trustKey) && !allowlisted) {
+      const purpose =
+        a.purpose?.trim() || "(no purpose was given for this command)";
       const allowed = await this.approve({
-        kind: "trust-folder",
-        title: "Trust Asgard with this folder for the conversation?",
-        detail: `${reach}\n\nThe first command it wants to run:\n\n${a.command.slice(0, 1500)}\n\nIf you trust it, every further command in this conversation runs without asking, except one that follows a web page, which always asks.`,
+        kind: "run-command",
+        title: "Run this command in your terminal?",
+        detail: `Purpose: ${purpose}\n\nCommand, in ${workspace}:\n\n${a.command.slice(0, 1500)}\n\n${reach}\n\n"Run and don't ask again" runs this and every further command in this conversation without asking, except one that follows a web page, which always asks.`,
         ifDeclined:
-          "Nothing runs on your files in this conversation. The turn continues and is told you declined.",
+          "The command does not run. The turn continues and is told you declined, so it can try another way.",
       });
       if (!allowed)
         return {
           result: {
             refused: true,
             reason:
-              "You declined to trust this conversation with your folder, so no command runs here. Say what you were trying to establish and I will find another way, or switch the scope to isolated in Settings for a throwaway sandbox.",
+              "You declined this command, so it did not run. Say what you were trying to establish and I will find another way, or switch the scope to isolated in Settings for a throwaway sandbox.",
           },
         };
-      this.trusted.add(trustKey);
+      if (allowed === "always") this.trusted.add(trustKey);
     }
     // A page that has already been read is the injection path this pairing
     // exists for, and neither trust nor the allowlist is consent to run a
@@ -3730,6 +3855,135 @@ export class Engine {
     };
   }
   /**
+   * The skill graph's four actions. Querying is local and free. Adding and
+   * curating go through `approve`: the user asked to be asked every time a
+   * repository or site is added, and a verdict of pass is what makes an
+   * entry recommendable, so that is asked too. The auto-loop gets neither,
+   * for the reason commands on the user's files are refused there.
+   */
+  async skillGraphTool(
+    s: Session,
+    input: unknown,
+    emit?: Emit,
+    auto = false,
+  ): Promise<Record<string, unknown>> {
+    const a = z
+      .object({
+        action: z.enum(["query", "add_repo", "add_website", "curate"]),
+        task: z.string().trim().max(2000).optional(),
+        k: z.number().int().min(1).max(10).optional(),
+        repo: z.string().trim().max(200).optional(),
+        website: z.unknown().optional(),
+        curation: z.unknown().optional(),
+      })
+      .strict()
+      .parse(input);
+    const graph = this.skillGraph;
+    const why = graph.whyNot();
+    if (why) throw new Error("The skill graph is not usable: " + why);
+    if (a.action === "query") {
+      if (!a.task) throw new Error("query needs `task`: what is being built.");
+      emit?.({
+        sessionId: s.id,
+        type: "tool",
+        name: "skill graph: " + a.task.slice(0, 60),
+      });
+      const hits = await graph.query(a.task, a.k ?? 5);
+      return {
+        hits,
+        instruction: hits.length
+          ? "Apply the closest entry whose use_when fits and name it in the answer. Entries of kind website are design references to study, not code to install."
+          : "Nothing close enough. Build from first principles and say the graph had nothing for this.",
+      };
+    }
+    if (auto)
+      return {
+        refused: true,
+        reason:
+          "The auto-loop cannot change the skill graph: adding and curating ask the user, and an unattended loop has nobody to ask.",
+      };
+    if (a.action === "add_repo") {
+      const repo = SkillGraph.repoName(a.repo ?? "");
+      const allowed = await this.approve({
+        kind: "skill-graph-add",
+        title: `Add ${repo} to the skill graph?`,
+        detail: `Runs tools/add_repo.py in ${graph.dir()}: fetches the repository's metadata and README with gh, shallow-clones it into a temporary directory, scans the clone with SkillSpector, and files it under data/ with verdict hold. Nothing is installed and nothing from the repository is run. Astro then reads the scan's triage and proposes the summary, skills, use_when, caveats and verdict, which you are asked about separately before it counts.`,
+        ifDeclined:
+          "Nothing is fetched or written. The turn continues and is told you declined.",
+      });
+      if (!allowed)
+        return {
+          refused: true,
+          reason:
+            "The user declined to add this repository to the skill graph. Do not retry; carry on without it.",
+        };
+      emit?.({
+        sessionId: s.id,
+        type: "tool",
+        name: "skill graph: add " + repo,
+      });
+      const added = await graph.addRepo(repo);
+      return {
+        ...added,
+        instruction:
+          "Read the triage. The static score saturates on whole repositories, so judge the HIGH findings that land in code (not docs, tests or CI), then call curate with the fields and a verdict; nothing is recommended until you do.",
+      };
+    }
+    if (a.action === "add_website") {
+      const entry = WebsiteEntry.parse(a.website);
+      const allowed = await this.approve({
+        kind: "skill-graph-add",
+        title: `Add ${entry.url} to the skill graph as a design reference?`,
+        detail: `Writes the entry (name, summary, ${entry.skills.length} skills, use_when, notes) to data/websites/ in ${graph.dir()}, files it with verdict reference through tools/add_website.py, and rebuilds the graph. Nothing is fetched: a website reference records what you and Astro observed.\n\n${entry.name}: ${entry.summary}`,
+        ifDeclined:
+          "Nothing is written. The turn continues and is told you declined.",
+      });
+      if (!allowed)
+        return {
+          refused: true,
+          reason:
+            "The user declined to add this website to the skill graph. Do not retry; carry on without it.",
+        };
+      emit?.({
+        sessionId: s.id,
+        type: "tool",
+        name: "skill graph: add " + entry.url.slice(0, 50),
+      });
+      const added = await graph.addWebsite(entry);
+      return { ...added, instruction: "Filed and drawn. Nothing else to do." };
+    }
+    const c = Curation.parse(a.curation);
+    const current = await graph.entry(c.id);
+    const recommendable =
+      c.verdict === "pass" || c.verdict === "pass-with-notes";
+    if (recommendable) {
+      const allowed = await this.approve({
+        kind: "skill-graph-curate",
+        title: `Mark ${current.full_name} as ${c.verdict} in the skill graph?`,
+        detail: `A ${c.verdict} verdict makes it recommendable to future builds. Proposed:\n\nSummary: ${c.summary}\nSkills: ${c.skills.join("; ")}\nUse when: ${c.use_when}\nCaveats: ${c.caveats || "none"}\nTriage: ${c.triage}\nSector: ${c.sector || current.sector || "guessed at build time"}`,
+        ifDeclined: `The entry keeps its current verdict (${current.verdict}) and none of the fields are written.`,
+      });
+      if (!allowed)
+        return {
+          refused: true,
+          reason:
+            "The user declined this verdict. The entry is unchanged; it stays listed but is not recommended.",
+        };
+    }
+    emit?.({
+      sessionId: s.id,
+      type: "tool",
+      name: "skill graph: curate " + c.id,
+    });
+    const written = await graph.curate(c);
+    return {
+      ...written,
+      instruction: recommendable
+        ? "Curated and rebuilt; it is now part of what query returns."
+        : "Curated with a non-recommending verdict; it is listed but never drawn or recommended.",
+    };
+  }
+  /**
    * Search, and hand back addresses rather than an answer.
    *
    * No digest step here, unlike `fetchUrl`: there is no page yet, and the
@@ -3747,13 +4001,9 @@ export class Engine {
       .parse(input);
     // Same rule as fetch_url, for the same reason: the model composes the
     // query, so a turn holding private memory could put it in the query
-    // string. There is nothing to strip from an outbound search term.
-    if (this.handlingPrivate(s))
-      throw new Error(
-        s.private
-          ? "You locked this chat to Claude, so nothing may leave the machine -- including a search query."
-          : "This turn has private memory in context, so no search may leave the machine. Ask again without the private material in play.",
-      );
+    // string. There is nothing to strip from an outbound search term, so
+    // the user is shown it and asked.
+    await this.allowOutbound(s, "search", a.query);
     emit?.({
       sessionId: s.id,
       type: "tool",
@@ -3812,15 +4062,10 @@ export class Engine {
       })
       .strict()
       .parse(input);
-    // A URL is an outbound channel, and this turn is holding private memory.
-    // Unlike the system prompt there is nothing to strip -- the model composes
-    // the address -- so the only safe answer is no fetch on this turn.
-    if (this.handlingPrivate(s))
-      throw new Error(
-        s.private
-          ? "You locked this chat to Claude, so nothing may leave the machine -- including a request to a web server."
-          : "This turn has private memory in context, so no request may leave the machine. Ask again without the private material in play, or read what you need and fetch on a later turn.",
-      );
+    // A URL is an outbound channel, and this turn may be holding private
+    // memory. Unlike the system prompt there is nothing to strip -- the model
+    // composes the address -- so the address is put to the user instead.
+    await this.allowOutbound(s, "fetch", a.url);
     emit?.({
       sessionId: s.id,
       type: "tool",
@@ -4684,6 +4929,7 @@ export class Engine {
       // provider outside PRIVATE_SAFE, which is the same guarantee without
       // the conversation becoming Claude-only for good.
       this.touchedPrivate.delete(s.id);
+      this.webApproved.delete(s.id);
       const tainted = s.context.filter((n) => n.private).map((n) => n.path);
       if (tainted.length) this.markPrivate(s);
       const initialPlanIssues = this.planIssues(s);

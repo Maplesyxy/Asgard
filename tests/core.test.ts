@@ -24,6 +24,7 @@ import {
   Transport,
 } from "../src/main/providers";
 import {
+  Consent,
   ConsentRequest,
   DEFAULT_SETTINGS,
   Provider,
@@ -48,6 +49,7 @@ import {
   WEB_LIMITS,
 } from "../src/main/web";
 import { browserbaseFetch, BROWSERBASE_API } from "../src/main/browserbase";
+import { SkillGraph } from "../src/main/skillgraph";
 import { searchBrave } from "../src/main/search";
 import { grade, summarise } from "../evals/run";
 import { TASKS } from "../evals/tasks";
@@ -82,6 +84,9 @@ function fixture(
       // These tests cover the model-written summary; the rules-only default
       // is covered in harness.test.ts.
       compactWriter: "model",
+      // The real graph folder exists on the author's machine; a fixture must
+      // not offer a tool because of what is on disk outside the repository.
+      skillGraphDir: join(tmpdir(), "asgard-no-such-skill-graph"),
     },
     {
       anthropic: "fixture-key",
@@ -4749,7 +4754,7 @@ test("web_search is offered only when a search key is stored", async () => {
   store.close();
   s2.close();
 });
-test("a turn holding private memory does not search", async () => {
+test("a turn holding private memory asks before a query leaves the machine, and with nobody to ask it does not", async () => {
   const { store, engine, settings } = fixture();
   settings.save({ ...settings.get(), webAccess: true }, { brave: "test-key" });
   put(store, "/profile/secret", "hummingbird secret", true);
@@ -4765,10 +4770,78 @@ test("a turn holding private memory does not search", async () => {
   ];
   // Mark the turn the way run() does when private context is retrieved.
   engine.tool(s, "claude", "tree_read", { path: "/profile/secret" });
+  // The default approve answers no (headless, or no window).
   await assert.rejects(
     () => engine.search(s, { query: "hummingbird secret" }),
-    /no search may leave the machine/,
+    /declined to send this query/,
   );
+  store.close();
+});
+test("private memory in context: the web asks once per turn with the address shown; a locked chat refuses without asking", async () => {
+  const asked: ConsentRequest[] = [];
+  const { store, engine, settings } = fixture();
+  settings.save({ ...settings.get(), webAccess: true }, { brave: "test-key" });
+  put(store, "/profile/secret", "hummingbird secret", true);
+  const s = store.newSession("", false);
+  s.context = [
+    {
+      path: "/profile/secret",
+      mode: "full",
+      content: "hummingbird secret",
+      tokens: 4,
+      private: true,
+    },
+  ];
+  engine.tool(s, "claude", "tree_read", { path: "/profile/secret" });
+  let answer = false;
+  engine.approve = async (r) => {
+    asked.push(r);
+    return answer;
+  };
+  const gate = (what: "fetch" | "search", value: string) =>
+    (engine as unknown as { allowOutbound: Function }).allowOutbound(
+      s,
+      what,
+      value,
+    ) as Promise<void>;
+  // Declined: nothing leaves, and the model is told so.
+  await assert.rejects(
+    () => gate("search", "hummingbird secret"),
+    /declined to send this query/,
+  );
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, "web-private");
+  assert.match(asked[0].detail, /hummingbird secret/, "the query is shown");
+  assert.match(asked[0].detail, /\/profile\/secret/, "the node is named");
+  // Allowed: this and every further request on the turn go through.
+  answer = true;
+  await gate("fetch", "https://example.com/a");
+  assert.equal(asked.length, 2);
+  assert.match(asked[1].title, /Fetch a web page/);
+  assert.match(asked[1].detail, /https:\/\/example\.com\/a/);
+  await gate("fetch", "https://example.com/b");
+  await gate("search", "another");
+  assert.equal(asked.length, 2, "a yes holds for the rest of the turn");
+  // A turn without private memory never asks.
+  const plain = store.newSession("", false);
+  await (engine as unknown as { allowOutbound: Function }).allowOutbound(
+    plain,
+    "fetch",
+    "https://example.com/c",
+  );
+  assert.equal(asked.length, 2);
+  // A locked chat is the user saying nothing leaves: refused, not asked.
+  const locked = store.newSession("", true);
+  await assert.rejects(
+    () =>
+      (engine as unknown as { allowOutbound: Function }).allowOutbound(
+        locked,
+        "search",
+        "x",
+      ) as Promise<void>,
+    /locked this chat to Claude/,
+  );
+  assert.equal(asked.length, 2);
   store.close();
 });
 
@@ -5463,7 +5536,7 @@ test("the allowlist matches whole commands and is void on shell chaining", () =>
   ])
     assert.equal(Engine.preapproved(evil, allow), false, evil);
 });
-test("the first command on the user's files asks for trust once, then runs freely; the allowlist runs before trust", async () => {
+test("every command on the user's files asks, with the command and its purpose shown; 'always' stops the asking for that conversation; the allowlist never asks", async () => {
   const asked: ConsentRequest[] = [];
   const { store, engine, settings } = fixture();
   settings.save(
@@ -5495,41 +5568,61 @@ test("the first command on the user's files asks for trust once, then runs freel
       };
     },
   } as unknown as Executor;
+  let answer: Consent = true;
   engine.approve = async (r) => {
     asked.push(r);
-    return true;
+    return answer;
   };
   const s = store.newSession("", false);
-  // Allowlisted before any trust question: no prompt.
+  // Allowlisted: no prompt, ever.
   await engine.runCommand(s, { command: "git status --short" }, false);
   assert.equal(asked.length, 0, "an allowlisted command should not prompt");
-  // Not allowlisted: the trust question, which names the reach and the command.
-  await engine.runCommand(s, { command: "rm -rf build" }, false);
+  // Not allowlisted: the question names the command, its purpose, where it
+  // runs and the reach, and says what "always" would mean.
+  await engine.runCommand(
+    s,
+    { command: "rm -rf build", purpose: "clear the stale build output" },
+    false,
+  );
   assert.equal(asked.length, 1);
-  assert.equal(asked[0].kind, "trust-folder");
+  assert.equal(asked[0].kind, "run-command");
   assert.match(asked[0].detail, /rm -rf build/);
+  assert.match(asked[0].detail, /Purpose: clear the stale build output/);
+  assert.match(asked[0].detail, /in \/Users\/test\/project/);
   assert.match(asked[0].detail, /read and write your files/);
   assert.match(asked[0].detail, /Keys, browser data, messages/);
   assert.match(asked[0].detail, /network is available/);
-  // Trusted: the next command does not ask.
+  assert.match(asked[0].detail, /don't ask again/);
+  // "Run once" is once: the next command asks again.
   await engine.runCommand(s, { command: "npm test" }, false);
-  assert.equal(asked.length, 1, "a trusted conversation does not ask again");
+  assert.equal(asked.length, 2, "a plain yes covers one command");
+  assert.match(asked[1].detail, /no purpose was given/);
+  // Declined: nothing runs, and the model is told.
+  answer = false;
+  const refused = await engine.runCommand(s, { command: "make" }, false);
+  assert.equal((refused.result as { refused: boolean }).refused, true);
+  assert.equal(ran.length, 3, "a declined command did not run");
+  // "Always": this one runs and the conversation stops asking.
+  answer = "always";
+  await engine.runCommand(s, { command: "npm run build" }, false);
+  await engine.runCommand(s, { command: "ls" }, false);
+  assert.equal(asked.length, 4, "after always, no further question");
   // Another conversation asks afresh.
   await engine.runCommand(
     store.newSession("", false),
     { command: "ls" },
     false,
   );
-  assert.equal(asked.length, 2);
-  assert.equal(asked[1].kind, "trust-folder");
+  assert.equal(asked.length, 5);
+  assert.equal(asked[4].kind, "run-command");
   // The spec carried the network grant and the configured PATH slot.
   assert.equal((ran[0] as { network: boolean }).network, true);
   assert.equal((ran[1] as { path: string }).path, "");
-  // Both actually ran in home scope, in the configured directory.
-  assert.equal(ran.length, 4);
-  assert.deepEqual(
-    ran.map((r) => (r as { scope: string; cwd: string }).scope),
-    ["home", "home", "home", "home"],
+  // All ran in home scope, in the configured directory.
+  assert.equal(ran.length, 6);
+  assert.ok(
+    ran.every((r) => (r as { scope: string }).scope === "home"),
+    "every command ran in the home scope",
   );
   assert.equal((ran[1] as { cwd: string }).cwd, "/Users/test/project");
   store.close();
@@ -5555,7 +5648,10 @@ test("declining trust refuses the command and keeps asking, and network off is r
   const s = store.newSession("", false);
   const out = await engine.runCommand(s, { command: "ls" }, false);
   assert.equal((out.result as { refused: boolean }).refused, true);
-  assert.match((out.result as { reason: string }).reason, /declined to trust/);
+  assert.match(
+    (out.result as { reason: string }).reason,
+    /declined this command/,
+  );
   assert.match(asked[0].detail, /there is no network/);
   await engine.runCommand(s, { command: "ls" }, false);
   assert.equal(asked.length, 2, "a decline is not remembered as a yes");
@@ -6430,3 +6526,317 @@ test("a config that never mentioned execution takes the current default", () => 
 // The pool, pruning, digest, reviewer-check, hand-over and strain tests live in
 // their own file and are bundled through here.
 import "./harness.test";
+
+// ---- skill graph -------------------------------------------------------------
+/** A folder shaped like the skill graph, with one held entry. */
+function fakeGraph() {
+  const dir = mkdtempSync(join(tmpdir(), "asgard-graph-"));
+  mkdirSync(join(dir, "tools"), { recursive: true });
+  mkdirSync(join(dir, ".venv/bin"), { recursive: true });
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(join(dir, "tools/query.py"), "# stub\n");
+  writeFileSync(join(dir, ".venv/bin/python"), "");
+  writeFileSync(
+    join(dir, "data/repos.json"),
+    JSON.stringify({
+      version: 1,
+      updated: null,
+      repos: [
+        {
+          id: "octo-cat",
+          name: "cat",
+          full_name: "octo/cat",
+          url: "https://github.com/octo/cat",
+          verdict: "hold",
+          summary: "",
+          skills: [],
+          use_when: "",
+          sector: "",
+        },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(dir, "data/sectors.json"),
+    JSON.stringify([{ id: "web-design", name: "Web design" }]),
+  );
+  return dir;
+}
+const okRun = (stdout = ""): RunResult => ({
+  exitCode: 0,
+  stdout,
+  stderr: "",
+  timedOut: false,
+  truncated: false,
+  durationMs: 1,
+  workspace: "/tmp/asgard-run-fake",
+  backend: "sandbox-exec",
+});
+test("the skill graph runs its own tools through the runner in home scope, with arguments built here and never a model-written line", async () => {
+  const dir = fakeGraph();
+  const specs: {
+    command: string;
+    scope?: string;
+    cwd?: string;
+    network?: boolean;
+  }[] = [];
+  let stdout = "";
+  const graph = new SkillGraph(
+    () => dir,
+    async (spec) => {
+      specs.push(spec);
+      return okRun(stdout);
+    },
+    () => ({ path: "/opt/x/bin", network: true }),
+  );
+  assert.equal(graph.whyNot(), "");
+  assert.match(
+    new SkillGraph(
+      () => join(dir, "missing"),
+      async () => okRun(),
+      () => ({ path: "", network: false }),
+    ).whyNot(),
+    /does not exist/,
+  );
+  // query: local, offline, parsed from the last JSON line (the embedding
+  // library chatters on stdout first).
+  stdout =
+    "Fetching 5 files: 100%\n" +
+    JSON.stringify([
+      {
+        score: 0.8,
+        id: "octo-cat",
+        name: "cat",
+        full_name: "octo/cat",
+        kind: "repo",
+        verdict: "pass",
+        url: "https://github.com/octo/cat",
+        sector: "",
+        use_when: "when",
+        caveats: "",
+        install: "",
+      },
+    ]);
+  const hits = await graph.query("a landing page; it's 'quoted'", 3);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].full_name, "octo/cat");
+  assert.equal(specs[0].scope, "home");
+  assert.equal(specs[0].cwd, dir);
+  assert.equal(specs[0].network, false);
+  assert.ok(specs[0].command.startsWith(`'${dir}/.venv/bin/python'`));
+  assert.match(
+    specs[0].command,
+    /'tools\/query\.py' 'a landing page; it'\\''s '\\''quoted'\\'''/,
+  );
+  assert.match(specs[0].command, /'-k' '3' '--json'$/);
+  assert.equal((specs[0] as { path?: string }).path, "/opt/x/bin");
+  // Repository names are validated into owner/repo; nothing else reaches a line.
+  assert.equal(
+    SkillGraph.repoName("https://github.com/octo/cat.git"),
+    "octo/cat",
+  );
+  assert.throws(() => SkillGraph.repoName("rm -rf /"), /owner\/repo/);
+  assert.throws(() => SkillGraph.repoName("octo/cat; ls"), /owner\/repo/);
+  // add_repo needs the network and says so when there is none.
+  stdout = "triage text";
+  const offline = new SkillGraph(
+    () => dir,
+    async () => okRun(),
+    () => ({ path: "", network: false }),
+  );
+  await assert.rejects(() => offline.addRepo("octo/cat"), /no network/);
+  const added = await graph.addRepo("octo/cat");
+  assert.equal(added.id, "octo-cat");
+  assert.equal(added.triage, "triage text");
+  assert.equal(specs.at(-1)?.network, true);
+  assert.match(specs.at(-1)!.command, /'tools\/add_repo\.py' 'octo\/cat'$/);
+  // curate writes exactly the curated fields of an existing entry, then rebuilds.
+  await assert.rejects(
+    () =>
+      graph.curate({
+        id: "octo-cat",
+        summary: "s",
+        skills: ["a", "b", "c"],
+        use_when: "u",
+        triage: "t",
+        verdict: "great" as never,
+      }),
+    /verdict/i,
+  );
+  const before = specs.length;
+  await graph.curate({
+    id: "octo-cat",
+    summary: "A cat.",
+    skills: ["a", "b", "c"],
+    use_when: "When cats.",
+    triage: "Clean.",
+    verdict: "pass-with-notes",
+    sector: "web-design",
+  });
+  const db = JSON.parse(readFileSync(join(dir, "data/repos.json"), "utf8"));
+  assert.equal(db.repos[0].verdict, "pass-with-notes");
+  assert.equal(db.repos[0].summary, "A cat.");
+  assert.equal(db.repos[0].sector, "web-design");
+  assert.equal(
+    db.repos[0].url,
+    "https://github.com/octo/cat",
+    "other fields kept",
+  );
+  assert.equal(specs.length, before + 1);
+  assert.match(specs.at(-1)!.command, /'tools\/build_graph\.py'$/);
+  await assert.rejects(
+    () =>
+      graph.curate({
+        id: "nobody-home",
+        summary: "s",
+        skills: ["a", "b", "c"],
+        use_when: "u",
+        triage: "t",
+        verdict: "hold",
+      }),
+    /No entry "nobody-home"/,
+  );
+  // add_website writes the entry file the script reads, runs it, rebuilds.
+  stdout = "added web-example-com";
+  const site = await graph.addWebsite({
+    name: "Example",
+    url: "https://example.com/",
+    summary: "A site.",
+    skills: ["hero"],
+    use_when: "When.",
+  });
+  assert.equal(site.id, "web-example-com");
+  assert.ok(existsSync(site.file));
+  assert.match(
+    specs.at(-2)!.command,
+    /'tools\/add_website\.py' 'data\/websites\/asgard-https-example-com.json'$/,
+  );
+  assert.match(specs.at(-1)!.command, /'tools\/build_graph\.py'$/);
+  // A failing tool surfaces its stderr rather than a silent empty result.
+  const failing = new SkillGraph(
+    () => dir,
+    async () => ({
+      ...okRun(),
+      exitCode: 1,
+      stderr: "ModuleNotFoundError: fastembed",
+    }),
+    () => ({ path: "", network: false }),
+  );
+  await assert.rejects(() => failing.query("x"), /exited 1[\s\S]*fastembed/);
+  rmSync(dir, { recursive: true, force: true });
+});
+test("skill_graph is offered only when the graph exists; querying is free, adding and curating ask, and the auto-loop gets neither", async () => {
+  const dir = fakeGraph();
+  const asked: ConsentRequest[] = [];
+  const specs: { command: string }[] = [];
+  const { store, engine, settings, requests } = fixture([{ text: "Done." }]);
+  engine.skillGraph = new SkillGraph(
+    () => dir,
+    async (spec) => {
+      specs.push(spec);
+      return okRun(
+        /query\.py/.test(spec.command)
+          ? "[]"
+          : /add_repo/.test(spec.command)
+            ? "triage"
+            : "",
+      );
+    },
+    () => ({ path: "", network: true }),
+  );
+  let answer = false;
+  engine.approve = async (r) => {
+    asked.push(r);
+    return answer;
+  };
+  const s = store.newSession("", false);
+  await engine.send(req(s.id, { text: "hi" }));
+  assert.ok(
+    requests[0].tools?.some((t) => t.name === "skill_graph"),
+    "offered when the folder is usable",
+  );
+  // Query: no question, the runner is called, an empty result says so.
+  const q = await engine.skillGraphTool(s, { action: "query", task: "a page" });
+  assert.equal(asked.length, 0);
+  assert.equal(specs.length, 1);
+  assert.match(String(q.instruction), /Nothing close enough/);
+  // add_repo declined: nothing fetched, the model told not to retry.
+  const declined = await engine.skillGraphTool(s, {
+    action: "add_repo",
+    repo: "octo/cat",
+  });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].kind, "skill-graph-add");
+  assert.match(asked[0].title, /octo\/cat/);
+  assert.match(asked[0].detail, /shallow-clones/);
+  assert.equal(declined.refused, true);
+  assert.equal(specs.length, 1, "a declined add runs nothing");
+  // add_repo allowed: it runs, and the triage comes back with instructions to curate.
+  answer = true;
+  const added = await engine.skillGraphTool(s, {
+    action: "add_repo",
+    repo: "octo/cat",
+  });
+  assert.equal(specs.length, 2);
+  assert.equal(added.triage, "triage");
+  assert.match(String(added.instruction), /curate/);
+  // curate to hold: no question (nothing becomes recommendable).
+  const hold = {
+    id: "octo-cat",
+    summary: "A cat.",
+    skills: ["a", "b", "c"],
+    use_when: "When cats.",
+    triage: "HIGH finding in code.",
+  };
+  await engine.skillGraphTool(s, {
+    action: "curate",
+    curation: { ...hold, verdict: "hold" },
+  });
+  assert.equal(asked.length, 2);
+  // curate to pass: asked, with the fields shown; declined leaves the entry alone.
+  answer = false;
+  const kept = await engine.skillGraphTool(s, {
+    action: "curate",
+    curation: { ...hold, verdict: "pass" },
+  });
+  assert.equal(asked.length, 3);
+  assert.equal(asked[2].kind, "skill-graph-curate");
+  assert.match(asked[2].detail, /Use when: When cats\./);
+  assert.equal(kept.refused, true);
+  const db = JSON.parse(readFileSync(join(dir, "data/repos.json"), "utf8"));
+  assert.equal(db.repos[0].verdict, "hold");
+  // The auto-loop may query but never add or curate.
+  const auto = await engine.skillGraphTool(
+    s,
+    { action: "add_repo", repo: "octo/cat" },
+    undefined,
+    true,
+  );
+  assert.equal(auto.refused, true);
+  assert.equal(asked.length, 3, "an unattended loop has nobody to ask");
+  // Without a usable folder the tool is not offered at all.
+  settings.save({ ...settings.get(), skillGraphDir: join(dir, "missing") }, {});
+  engine.skillGraph = new SkillGraph(
+    () => settings.get().skillGraphDir,
+    async () => okRun(),
+    () => ({ path: "", network: false }),
+  );
+  const { store: s2, engine: e2, requests: r2 } = fixture([{ text: "Done." }]);
+  e2.skillGraph = engine.skillGraph;
+  await e2.send(req(s2.newSession("", false).id, { text: "hi" }));
+  assert.ok(!r2[0].tools?.some((t) => t.name === "skill_graph"));
+  rmSync(dir, { recursive: true, force: true });
+  store.close();
+  s2.close();
+});
+test("a project may be named by its path as well as its title, so the picker's choice does not get slugified twice", () => {
+  const store = new Store(":memory:");
+  const a = store.newSession("Asgard", false);
+  assert.equal(a.project, "/projects/asgard");
+  const b = store.newSession("/projects/asgard", false);
+  assert.equal(b.project, "/projects/asgard");
+  // An unknown path is just a name, like any other.
+  const c = store.newSession("/projects/nope", false);
+  assert.equal(c.project, "/projects/projects-nope");
+  store.close();
+});
