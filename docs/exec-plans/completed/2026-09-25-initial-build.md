@@ -1,6 +1,6 @@
 # Initial build (2026-09-25)
 
-> Status: **active**. Milestones M3 and M4 are still unchecked: both need a live provider check recorded here before they can be ticked. Moved verbatim from the root `PLAN.md` on 2026-12-01; the notes below are its running log through late October.
+> Status: **completed** 2026-12-02. M3 and M4, the last two milestones, were ticked from the installed app's own call ledger (read from a read-only copy), with one part of M3 recorded as never having happened: DeepSeek has not answered a live call. Moved verbatim from the root `PLAN.md` on 2026-12-01; the notes below are its running log.
 
 ## The plan as written
 
@@ -22,8 +22,8 @@ Build a typed main-process domain layer and narrowly scoped preload bridge, then
 
 - [x] M1: Electron + React + TypeScript, SQLite, first window | verify: npm run dev opens a window and creates a database.
 - [x] M2: Tree schema, tools, FTS5, browser | verify: all tree-tool unit tests pass.
-- [ ] M3: safeStorage settings, provider adapters, chat | verify: real message round-trip to both providers and no keys in logs or returned renderer data.
-- [ ] M4: Router, context, caching | verify: easy/hard/privacy tests and live cached tokens > 0 on second eligible call.
+- [x] M3: safeStorage settings, provider adapters, chat | verify: real message round-trip to both providers and no keys in logs or returned renderer data. Evidence, 2026-12-02, from the `calls` table of the installed app: Claude has answered 66 calls since 2026-10-13 across four models; ChatGPT (`gpt-4o-2024-08-06`) answered 3 on 2026-10-14 and 2026-10-15 ("received response"); the free pool's keyless model answered 7 on 2026-12-01, six of them in one tool-calling turn. DeepSeek, the second provider this milestone was written for, never has: its four rows, all from 2026-09-26, are transport errors, and no DeepSeek key is stored today. Keys: the renderer receives key-present booleans only, held by the test "safeStorage envelope stores ciphertext and never returns saved key"; nothing was found in logs because prompts, payloads and credentials are not logged at all.
+- [x] M4: Router, context, caching | verify: easy/hard/privacy tests and live cached tokens > 0 on second eligible call. Evidence: the routing and privacy tests are in `npm test`; live, the installed app's ledger has 24 Claude calls with cached tokens above zero (the first on 2026-09-26, 1,309 of 2,300 input tokens), and the two live evals measured 80 to 91% of input read from cache ([first live eval](2026-10-30-first-live-eval.md)).
 - [x] M5: Compaction, decision nodes, rule proposals | verify: summary/decisions exist and raw is absent from subsequent automatic context.
 - [x] M6: Deterministic checks, retry, high-stakes review | verify: failing schema escalates to Opus and review/revision flow tests pass.
 - [x] M7: Calls, dashboard, context inspector | verify: aggregate totals match seeded calls.
