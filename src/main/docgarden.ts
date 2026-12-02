@@ -36,6 +36,13 @@ export interface Drift {
   detail: string;
 }
 const SOURCE_DIRS = ["src", "tests", "evals", "scripts"];
+/** The rules kept beside the code they govern, one short file per folder. */
+export const NESTED_AGENTS = [
+  "src/main/AGENTS.md",
+  "src/renderer/AGENTS.md",
+  "src/shared/AGENTS.md",
+  "tests/AGENTS.md",
+];
 const PATH_RE = /^(?:src|tests|evals|scripts|docs|assets|outputs)\/[\w./@-]+$/;
 // camelCase with an inner capital, or CONSTANT_CASE with an underscore:
 // shapes prose does not produce and code does.
@@ -54,7 +61,7 @@ function walk(dir: string, keep: (f: string) => boolean, out: string[] = []) {
 /** The documents that are meant to be true now. */
 export function livingDocs(repo: string) {
   return [
-    ...["AGENTS.md", "ARCHITECTURE.md"].filter((f) =>
+    ...["AGENTS.md", "ARCHITECTURE.md", ...NESTED_AGENTS].filter((f) =>
       existsSync(join(repo, f)),
     ),
     ...walk(join(repo, "docs"), (f) => f.endsWith(".md"))

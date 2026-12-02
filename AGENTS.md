@@ -12,6 +12,7 @@ This file is a map. It is short on purpose, because it is loaded into every agen
 | Understand why a domain works the way it does | [docs/design-docs/index.md](docs/design-docs/index.md) |
 | Know the principles every change is held to | [docs/design-docs/core-beliefs.md](docs/design-docs/core-beliefs.md) |
 | Know the hard rules, in full | [docs/design-docs/conventions.md](docs/design-docs/conventions.md) |
+| Know the rules for the folder you are editing, one line each with its test | [src/main/AGENTS.md](src/main/AGENTS.md), [src/renderer/AGENTS.md](src/renderer/AGENTS.md), [src/shared/AGENTS.md](src/shared/AGENTS.md), [tests/AGENTS.md](tests/AGENTS.md) |
 | See how good each domain is, and what is weak | [docs/QUALITY_SCORE.md](docs/QUALITY_SCORE.md) |
 | See what is being worked on, and how plans are written | [docs/PLANS.md](docs/PLANS.md), [docs/exec-plans/active/](docs/exec-plans/active/) |
 | See what was decided before, and why | [docs/exec-plans/completed/](docs/exec-plans/completed/) |
