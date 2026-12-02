@@ -46,6 +46,8 @@ Only a scan that finds something wakes a model, and it does so through the same 
 
 One thing is held by code rather than by the prompt: a `docs` run that changed any file outside `AGENTS.md`, `ARCHITECTURE.md` and `docs/` is failed and nothing is proposed (`DOC_PATHS`). "Mostly docs" is how a doc pass becomes an unreviewed code change.
 
+A missing path that git ignores is not reported: a doc may name a place that exists only after a build, and a fresh clone or the improver's own worktree does not have it. Before 2026-12-02 that made the scan, and the test that runs it over this repository, fail in every fresh worktree.
+
 What the scan cannot see is a paragraph that describes behaviour which changed without naming anything that moved. The third kind of finding is the answer to that: it sends a reader back to the doc whenever the code under it has moved on, and the reader is the one who notices. `npm test` runs the first two kinds against the repository, so a dead path or name fails the suite the day it is introduced rather than waiting for the weekly pass.
 
 ### Pull requests
