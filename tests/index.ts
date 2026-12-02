@@ -2,6 +2,7 @@
 // appended to core.test.ts, so two people adding tests do not share a hunk.
 import "./core.test";
 import "./condense.test";
+import "./consent.test";
 import "./skillgraph.test";
 import "./ipc.test";
 import "./web.test";
