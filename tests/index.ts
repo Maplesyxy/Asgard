@@ -3,3 +3,4 @@
 import "./core.test";
 import "./condense.test";
 import "./skillgraph.test";
+import "./ipc.test";

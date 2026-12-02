@@ -42,7 +42,8 @@ Dependencies point one way. These are the imports as they stand (2026-12-01); a 
 | `engine.ts` | all of the above | index, headless |
 | `improve.ts` | `settings`, `store` | index |
 | `headless.ts` | `engine`, `store` (types) | index |
-| `index.ts` | engine, headless, improve, providers, settings, skills, store | nothing: it is the entry point |
+| `ipc.ts` | `providers` (its error type) | index |
+| `index.ts` | engine, headless, improve, ipc, providers, settings, skills, store | nothing: it is the entry point |
 | `src/preload` | `shared/types` (types) | nothing |
 | `src/renderer` | `shared/types` | nothing |
 
@@ -87,6 +88,7 @@ How each domain is doing is graded in [docs/QUALITY_SCORE.md](docs/QUALITY_SCORE
 - `src/main/script.ts`: the script tool: sandboxed child runtime, fd-3 bridge, limits.
 - `src/main/improve.ts`: the gap ledger's consumer. Worktree snapshot, coding agent, independent checks, proposal, apply and rebuild.
 - `src/main/index.ts`: secure window lifecycle and IPC endpoints.
+- `src/main/ipc.ts`: the check every IPC call passes before its handler runs (`trustedSender`, `guarded`), apart from the entry point so it is tested without Electron.
 - `src/preload/`: minimal bridge. `src/shared/`: schemas and types.
 - `src/renderer/`: the React interface — a chat rail, one centred conversation column and a docked composer. The memory tree is Asgard's internal reference surface and lives behind the Memory panel, not in the chat chrome; the context inspector is a drawer the user opens.
 - `tests/`: real in-memory SQLite and deterministic fake transports; never live paid calls.

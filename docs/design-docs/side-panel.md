@@ -33,4 +33,4 @@ The look and behaviour were chosen by the user on 2026-12-01 from a swipe deck o
 
 ## What is not verified
 
-Driven in the built app on a scratch profile on 2026-12-01: cards, the rail, the version slider, the divider, notes, resizing with its catches, the More menu, hiding and reopening, and that a script in a previewed page does not run. Not driven: the panel opening itself during a real streamed reply, Download through the system dialog, and the pop-out window. None of it has automated tests; the renderer has none beyond the smoke boot.
+Driven in the built app on a scratch profile on 2026-12-01: cards, the rail, the version slider, the divider, notes, resizing with its catches, the More menu, hiding and reopening, and that a script in a previewed page does not run. Not driven: the panel opening itself during a real streamed reply, Download through the system dialog, and the pop-out window. Since 2026-12-02 the driven parts are asserted on every `npm run test:ui` (see [interface tests](interface-tests.md)); the three not driven are still not.

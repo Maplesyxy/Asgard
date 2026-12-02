@@ -28,8 +28,9 @@ import {
 } from "../shared/types";
 import { Store, within } from "./store";
 import { CREDENTIALS, SettingsStore } from "./settings";
-import { Clients, ProviderError } from "./providers";
+import { Clients } from "./providers";
 import { Engine } from "./engine";
+import { guarded } from "./ipc";
 import { Improver, defaultRebuild } from "./improve";
 import { headlessServer } from "./headless";
 import { importSkills } from "./skills";
@@ -397,35 +398,19 @@ app.whenReady().then(() => {
     schema: z.ZodTypeAny,
     fn: (value: any, event: Electron.IpcMainInvokeEvent) => unknown,
   ) =>
-    ipcMain.handle("asgard:" + name, async (event, args) => {
-      const url = event.senderFrame?.url;
-      const trusted = devURL
-        ? url === devURL + "/" || url === devURL
-        : url === renderer;
-      if (
-        !trusted ||
-        event.sender !== win?.webContents ||
-        event.senderFrame !== event.sender.mainFrame
-      )
-        throw new Error("Untrusted IPC sender.");
-      try {
-        return await fn(schema.parse(args), event);
-      } catch (e) {
-        if (e instanceof z.ZodError)
-          throw new Error(
-            "Invalid input: " +
-              e.issues
-                .map((i) => i.path.join(".") + " " + i.message)
-                .join("; "),
-          );
-        if (e instanceof ProviderError) throw new Error(e.message);
-        if (e instanceof Error && /SQLITE|SQL|constraint/i.test(e.message))
-          throw new Error(
-            "The local database operation could not be completed.",
-          );
-        throw new Error(e instanceof Error ? e.message : "Operation failed.");
-      }
-    });
+    ipcMain.handle("asgard:" + name, (event, args) =>
+      guarded(
+        {
+          frameUrl: event.senderFrame?.url,
+          fromWindow: event.sender === win?.webContents,
+          topFrame: event.senderFrame === event.sender.mainFrame,
+        },
+        { devURL, renderer },
+        schema,
+        args,
+        (value) => fn(value, event),
+      ),
+    );
   const idle = () => {
     if (engine.busy)
       throw new Error(
