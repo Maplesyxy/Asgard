@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -120,6 +120,28 @@ export class SkillGraph {
   python() {
     return join(this.dir(), ".venv/bin/python");
   }
+  /**
+   * Where the embedding model is kept. The graph's tools load it with
+   * fastembed, whose default cache is a folder under the temporary directory;
+   * the executor gives every command a temporary directory of its own, so
+   * under the sandbox that cache was always empty, the library tried to
+   * download the model, and with the network off every query failed (found
+   * by the first real run, 2026-12-02). A folder inside the graph is the same
+   * for every run and stays inside what a home-scope command may write.
+   */
+  modelCache() {
+    return join(this.dir(), ".cache", "fastembed");
+  }
+  /** Whether the model has been downloaded into `modelCache` yet. */
+  modelCached() {
+    try {
+      return readdirSync(this.modelCache()).some((f) =>
+        f.startsWith("models--"),
+      );
+    } catch {
+      return false;
+    }
+  }
   pageUrl() {
     return pathToFileURL(join(this.dir(), "index.html")).href;
   }
@@ -154,8 +176,9 @@ export class SkillGraph {
     if (why) throw new Error("The skill graph is not usable: " + why);
     const { path } = this.reach();
     const command = [this.python(), ...args].map(quote).join(" ");
+    const env = `FASTEMBED_CACHE_PATH=${quote(this.modelCache())}`;
     const result = await this.runner({
-      command,
+      command: `${env} ${command}`,
       scope: "home",
       cwd: this.dir(),
       network,
@@ -174,6 +197,15 @@ export class SkillGraph {
   async query(task: string, k = 5): Promise<Hit[]> {
     const text = task.trim().slice(0, 2000);
     if (!text) throw new Error("A query needs a task.");
+    // A query is offline once the model is on disk. The first one has to
+    // fetch it, which is allowed only if home-scope commands may use the
+    // network at all; otherwise it is refused here with what to do, rather
+    // than failing inside the library with a traceback.
+    const cached = this.modelCached();
+    if (!cached && !this.reach().network)
+      throw new Error(
+        `The graph's embedding model is not downloaded yet (${this.modelCache()} is empty) and commands may not use the network. Allow network access for commands in Settings for one query, or run tools/query.py once yourself with FASTEMBED_CACHE_PATH set to that folder.`,
+      );
     const out = await this.run(
       [
         "tools/query.py",
@@ -182,7 +214,7 @@ export class SkillGraph {
         String(Math.min(10, Math.max(1, k))),
         "--json",
       ],
-      false,
+      !cached,
       QUERY_MS,
     );
     // The embedding library prints progress lines to stdout before the

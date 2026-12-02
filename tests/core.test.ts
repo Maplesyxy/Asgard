@@ -6883,6 +6883,8 @@ function fakeGraph() {
   mkdirSync(join(dir, "data"), { recursive: true });
   writeFileSync(join(dir, "tools/query.py"), "# stub\n");
   writeFileSync(join(dir, ".venv/bin/python"), "");
+  // The embedding model already downloaded, as after a first query.
+  mkdirSync(join(dir, ".cache/fastembed/models--stub"), { recursive: true });
   writeFileSync(
     join(dir, "data/repos.json"),
     JSON.stringify({
@@ -6970,7 +6972,14 @@ test("the skill graph runs its own tools through the runner in home scope, with 
   assert.equal(specs[0].scope, "home");
   assert.equal(specs[0].cwd, dir);
   assert.equal(specs[0].network, false);
-  assert.ok(specs[0].command.startsWith(`'${dir}/.venv/bin/python'`));
+  // The model cache is pinned to a folder in the graph, because the sandbox
+  // gives each command a temporary directory of its own.
+  assert.ok(
+    specs[0].command.startsWith(
+      `FASTEMBED_CACHE_PATH='${dir}/.cache/fastembed' '${dir}/.venv/bin/python'`,
+    ),
+    specs[0].command,
+  );
   assert.match(
     specs[0].command,
     /'tools\/query\.py' 'a landing page; it'\\''s '\\''quoted'\\'''/,
