@@ -165,8 +165,7 @@ export function renderLedger(
   for (const a of attempts) {
     if (a === best || ranked.includes(a)) continue;
     if (a.status === "running" || a.status === "improved") continue;
-    const key =
-      a.status === "failed" && a.signature ? "sig:" + a.signature : "n:" + a.n;
+    const key = a.signature ? "sig:" + a.signature : "n:" + a.n;
     groups.set(key, [...(groups.get(key) ?? []), a]);
   }
   const tail = [...groups.values()]
@@ -176,19 +175,20 @@ export function renderLedger(
     out.push("DID NOT IMPROVE (do not repeat):");
     for (const g of tail) {
       const a = g.at(-1)!;
+      const again =
+        g.length > 1
+          ? ` x${g.length} (also #${g
+              .slice(0, -1)
+              .map((x) => x.n)
+              .join(", #")})`
+          : "";
+      const sig = a.signature ? ` [${a.signature}]` : "";
       const what =
         a.status === "failed"
-          ? `failed${
-              g.length > 1
-                ? ` x${g.length} (also #${g
-                    .slice(0, -1)
-                    .map((x) => x.n)
-                    .join(", #")})`
-                : ""
-            }${a.signature ? ` [${a.signature}]` : ""}`
+          ? `failed${again}${sig}`
           : a.status === "abandoned"
             ? "abandoned"
-            : `worse ${num(a.score)}`;
+            : `worse ${num(a.score)}${again}${sig}`;
       out.push(
         `- #${a.n} ${what}: ${one(a.hypothesis, HYPOTHESIS_CHARS)}` +
           (a.why ? ` -- why: ${one(a.why, HYPOTHESIS_CHARS)}` : "") +

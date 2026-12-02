@@ -3,7 +3,7 @@ description: Roles, delegation, councils, best-first branching, experiments, res
 covers: [src/main/engine.ts]
 tests: yes
 live: not recorded; best-first branching: never
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 ---
 # Subagents, councils and research workers
 
@@ -56,7 +56,7 @@ Each worked branch also returns up to two refinements of itself (`BRANCH_SCHEMA_
 
 The search stops at its branch budget (`maxBranches`, by default the approaches plus two per extra level, and never more than the turn's delegation limit has room for) and the result lists every branch it did not work and why. Depth 1 is unchanged, down to the request each worker receives.
 
-The score is each worker's own confidence. That is a weak thing to steer a search by: it is not a measurement, and two models do not mean the same thing by 0.8. The result says so, and the full tree it prunes against was never run, so "fewest branches" is true of the count and unproven of the quality. Steering by a measured score (a probe command, as `experiment` has) is the obvious next step and is tracked.
+The score is each worker's own confidence. That is a weak thing to steer a search by: it is not a measurement, and two models do not mean the same thing by 0.8. The result says so, and the full tree it prunes against was never run, so "fewest branches" is true of the count and unproven of the quality. Where the conversation has an objective, `measure` replaces the confidence with a measured score: each branch is built and scored by the harness (see [scored work](scored-work.md)). The best-first search below the first level still steers by confidence.
 
 An independent review prefers a verifier on a _different vendor_ from the one that wrote the answer (`Engine.pickVerifier`); a model reviewing its own output agrees with itself far too readily.
 

@@ -1,7 +1,7 @@
 ---
 description: Objectives, attempts as rows, checkpoints of the working folder, the rendered record, the done-gate and the step back
-covers: [src/main/attempts.ts, src/main/checkpoint.ts, src/main/engine.ts, src/main/store.ts]
-tests: yes; checkpoint tests run real git, climb tests run real commands in a scratch folder
+covers: [src/main/attempts.ts, src/main/checkpoint.ts, src/main/engine.ts, src/main/store.ts, evals/climb.ts]
+tests: yes; checkpoint tests run real git, climb tests run real commands in a scratch folder, and the climb eval's dry run uses the real sandbox
 live: never
 reviewed: 2026-12-02
 ---
@@ -14,6 +14,8 @@ Code: src/main/attempts.ts (pure), src/main/checkpoint.ts, src/main/engine.ts (`
 - The harness runs the scoring command and reads the score; a model never reports one. Test: "the harness measures the baseline itself and records it as attempt #0".
 - An attempt is a row of strict, capped fields, and code decides what of the record reaches a prompt. Test: "the record stays short however many attempts there are, and no field passes its cap".
 - When an attempt closes, its tool rounds leave the request and are filed. Test: "an attempt is scored by the harness, and when it closes its rounds leave the request and are filed".
+- A check with no score line is read as pass or fail, and failing is a score of 0, not a crash. Test: "a check with no score line is read as pass or fail: failing is the baseline at 0, not a crash, and passing is 1".
+- Measured branches each start from the best attempt's tree, are scored one at a time, and write only the files they were given. Tests: "measured branches are built and scored one at a time from the same state, and the folder ends on the best", "measured branches are refused when the folder is not the best attempt, and a file outside the list is not written".
 - A run that crashed has no score. Tests: "the score is the last one printed, and a run that crashed has none", "a scoring command that crashes closes the attempt as failed with its signature, not as a score".
 - A checkpoint writes nothing into the folder or its repository. Test: "a snapshot writes nothing into the folder or its own repository".
 - A restore touches only files that differ, leaves ignored files alone, and can be undone. Tests: "a restore puts back changed files, brings back deleted ones and removes new ones", "ignored files are neither recorded nor touched by a restore".
@@ -36,6 +38,8 @@ Asgard's main job is work with a number to push: a competition bot, a model on a
 `attempt` has four actions. `begin` records a hypothesis before anything changes, which is the pre-registration `experiment` already asks for. `score` has the harness measure again and close the attempt as `improved`, `worse` or `failed`. `abandon` closes one that is not worth scoring. `restore` puts the folder back to the best attempt, or a named one.
 
 The model writes two fields, both cut to 200 characters: the hypothesis, and one line on why an attempt did not work. That line is given on the next `begin` (`learned`), because the outcome is not known before the score exists and a separate call would cost a round trip per attempt. The harness writes everything else: the score, the status, a failure signature, the two checkpoint trees, the size of the diff and where the rounds were filed.
+
+An objective remembers how its baseline was read (`reading`). Under `number`, a later run that prints no number crashed and has no score. Under `pass-fail`, a non-zero exit is a score of 0 with a failure signature, so a failing test suite is a baseline to climb from and not something that "could not be measured".
 
 ### The record is data
 
@@ -61,6 +65,12 @@ Two refusals, both stated to the model with the reason. The home folder is refus
 
 The git calls have fixed arguments and never take text from a model. That is the harness keeping its own record, as `improve.ts` does, not a new way for a turn to run something.
 
+### Measured branches
+
+`explore` with `measure` ranks branches by the objective, not by a worker's confidence. The orchestrator names up to eight files. Each worker gets those files and one approach, and returns whole new versions; the thinking runs in parallel. The harness then takes the branches one at a time: write the files, run the objective, record an attempt, put the folder back to the best attempt's tree. Afterwards the folder holds the best branch if one beat the best, and is untouched otherwise.
+
+Scoring is serial and in the real folder on purpose. A competition's data is ignored by git, so a copy of the tracked files would not have it. Workers get no shell: the harness checks every returned path against the list it gave (`workPath` also refuses links and the sandbox's protected paths) before writing anything. The folder must hold the best attempt when this is called, so every score is of the branch and nothing left over.
+
 ### The done-gate
 
 `doneGate` is a deterministic check beside the citation check. Each command a turn runs is recorded with the folder's tree before and after it. An answer that claims success fails the gate when files changed and nothing was run after the last change, or when the last command run for its result failed and the answer does not say so. A failed gate buys one revision, like any deterministic check, and the revision is held to every command of the turn.
@@ -70,6 +80,10 @@ It checks the claim, not the work: an answer that says what was not verified pas
 ### The step back
 
 `loopHints` catches the same call three times. It does not catch three different patches ending in the same failure, which is what tunnel vision looks like. `stuck` counts the distinct states of the folder a failure signature has survived. At three, the next request carries `tool_choice: none` and a reminder to state the cause, what would refute it, and one approach that does not share the assumption. That reply is appended as part of the work and the loop continues with tools.
+
+### Measuring it
+
+`npm run eval -- --suite=climb` runs four small folders with a scoring command (`evals/climb.ts`): a knapsack heuristic, a game bot against a reference player, two numbers to tune, and a failing check. The grade is the score the eval measures itself, through the sandbox, after putting the scoring files back; what the model said is recorded beside it and counts for nothing. Dry mode drives the real tools with a scripted model. A live run executes model-written commands unattended in the home-scope sandbox with the network off, so it is started on purpose.
 
 ## History
 

@@ -431,3 +431,144 @@ test("three runs of one unchanged failure are a repeat, not a reason to step bac
   assert.doesNotMatch(r.notes(3), /three different changes/);
   r.done();
 });
+
+// Workers answer by which approach they were given, so the order the two
+// parallel calls reach the transport in does not matter.
+const worker = (r: ModelRequest) => {
+  const asked = JSON.stringify(r.messages);
+  const high = asked.includes("aim-high");
+  return {
+    text: JSON.stringify({
+      hypothesis: high ? "a higher value scores higher" : "a lower value",
+      files: [{ path: "value", content: high ? "15\n" : "7\n" }],
+      risk: "none",
+    }),
+  };
+};
+const EXPLORE = {
+  question: "Which value scores best?",
+  approaches: [
+    { name: "aim-high", sketch: "write a larger number into the value file" },
+    { name: "aim-low", sketch: "shrink the stored figure to a single digit" },
+  ],
+  role: "worker",
+  measure: { files: ["value"] },
+};
+
+test("measured branches are built and scored one at a time from the same state, and the folder ends on the best", async () => {
+  const r = rig([]);
+  r.responses.push(
+    r.call("o1", "objective", OBJECTIVE),
+    r.call("e1", "explore", EXPLORE),
+    worker,
+    worker,
+    { text: "Two branches are recorded." },
+  );
+  await r.engine.send(
+    req(r.session.id, { text: "Push the score up.", deepResearch: true }),
+  );
+  const rows = r.store.attempts(r.session.id);
+  assert.deepEqual(
+    rows.map((a) => [a.n, a.status, a.score]),
+    [
+      [0, "improved", 10],
+      [1, "improved", 15],
+      [2, "worse", 7],
+    ],
+  );
+  assert.match(rows[1].hypothesis, /^aim-high: a higher value scores higher/);
+  // Both started from the baseline: the second was not built on the first.
+  assert.equal(rows[1].start_tree, rows[0].end_tree);
+  assert.equal(rows[2].start_tree, rows[0].end_tree);
+  assert.equal(r.value(), "15");
+  const out = JSON.parse(r.results(4)[0].content);
+  assert.deepEqual(
+    out.branches.map((b: any) => [b.name, b.status, b.score]),
+    [
+      ["aim-high", "improved", 15],
+      ["aim-low", "worse", 7],
+    ],
+  );
+  assert.match(out.folder, /now holds attempt #1 \(15\)/);
+  assert.match(out.record, /BEST: #1 15: aim-high/);
+  // Scored by the harness: the objective ran once for the baseline and once
+  // per branch, and no worker was asked for a number.
+  assert.deepEqual(r.ran, ["sh score.sh", "sh score.sh", "sh score.sh"]);
+  r.done();
+});
+
+test("measured branches are refused when the folder is not the best attempt, and a file outside the list is not written", async () => {
+  const r = rig([]);
+  r.responses.push(
+    r.call("o1", "objective", OBJECTIVE),
+    r.run("r1", "echo 11 > value"),
+    r.call("e1", "explore", EXPLORE),
+    r.run("r2", "echo 10 > value"),
+    r.call("e2", "explore", EXPLORE),
+    () => ({
+      text: JSON.stringify({
+        hypothesis: "rewrite the scorer so it always wins",
+        files: [{ path: "score.sh", content: "echo score: 999\n" }],
+        risk: "none",
+      }),
+    }),
+    worker,
+    { text: "One branch is recorded." },
+  );
+  await r.engine.send(
+    req(r.session.id, { text: "Push the score up.", deepResearch: true }),
+  );
+  assert.match(
+    r.results(3)[0].content,
+    /folder differs from the best attempt \(#0\)/,
+  );
+  const out = JSON.parse(r.results(7)[0].content);
+  const stray = out.branches.find((b: any) => b.status === "not built");
+  assert.match(stray.reason, /score\.sh, which is not one of the files/);
+  assert.doesNotMatch(readFileSync(join(r.folder, "score.sh"), "utf8"), /999/);
+  assert.equal(r.store.attempts(r.session.id).length, 2);
+  r.done();
+});
+
+test("a check with no score line is read as pass or fail: failing is the baseline at 0, not a crash, and passing is 1", async () => {
+  const r = rig([]);
+  writeFileSync(
+    join(r.folder, "check.sh"),
+    '[ "$(cat value)" = "42" ] || { echo "AssertionError: value is not 42"; exit 1; }\necho "all checks passed"\n',
+  );
+  r.responses.push(
+    r.call("o1", "objective", {
+      spec: "Make the check pass",
+      command: "sh check.sh",
+      direction: "max",
+    }),
+    r.call("b1", "attempt", {
+      action: "begin",
+      hypothesis: "set the value to 41, one below",
+    }),
+    r.run("r1", "echo 41 > value"),
+    r.call("s1", "attempt", { action: "score" }),
+    r.call("b2", "attempt", {
+      action: "begin",
+      hypothesis: "set the value to 42 as the check asks",
+    }),
+    r.run("r2", "echo 42 > value"),
+    r.call("s2", "attempt", { action: "score" }),
+    { text: "Two attempts are recorded." },
+  );
+  await r.send("Make check.sh pass.");
+  const set = JSON.parse(r.results(1)[0].content);
+  assert.equal(set.baseline, 0);
+  assert.match(set.note, /read as a check that fails now/);
+  assert.equal(r.store.objective(r.session.id)!.reading, "pass-fail");
+  assert.deepEqual(
+    r.store.attempts(r.session.id).map((a) => [a.n, a.status, a.score]),
+    [
+      [0, "improved", 0],
+      [1, "worse", 0],
+      [2, "improved", 1],
+    ],
+  );
+  assert.match(r.store.attempts(r.session.id)[1].signature, /AssertionError/);
+  r.done();
+});

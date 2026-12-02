@@ -26,7 +26,7 @@ import {
 } from "../shared/types";
 import { Attachments, StoredAttachment, slug } from "./attachments";
 import type { Gap, GapKind } from "../shared/types";
-import { Executor, RunResult } from "./executor";
+import { Executor, NO_PERSIST, RunResult, SECRETS } from "./executor";
 import { Checkpoints } from "./checkpoint";
 import {
   Attempt,
@@ -47,6 +47,15 @@ import { SCRIPT, runScript, ToolFn } from "./script";
 import { skillsIndex, SKILLS_ROOT } from "./skills";
 import { searchBrave, SEARCH_LIMITS, SEARCH_NOTE } from "./search";
 import { homedir } from "node:os";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fetchPage } from "./web";
 import { browserbaseFetch } from "./browserbase";
 import { Store, isRaw, tokens, within } from "./store";
@@ -358,6 +367,21 @@ export const EXPLORE: ToolDefinition = {
         description:
           "Most branches to work in total when depth is above 1. Defaults to the approaches plus two per extra level.",
       },
+      measure: {
+        type: "object",
+        description:
+          "With an objective set: build each branch and score it for real instead of asking for its confidence. Name the files a branch may rewrite. Each worker is given those files and returns new versions; the harness writes them, runs the objective's command, records an attempt, and puts the folder back before the next branch. Afterwards the folder holds the best branch if one beat the best attempt. The folder must hold the best attempt when this is called.",
+        properties: {
+          files: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "One to eight paths in the working folder, relative to it.",
+          },
+        },
+        required: ["files"],
+        additionalProperties: false,
+      },
     },
     required: ["question", "approaches"],
     additionalProperties: false,
@@ -381,6 +405,34 @@ export const BRANCH_SCHEMA = {
   required: ["approach", "plan", "risks", "cost", "killer", "confidence"],
   additionalProperties: false,
 };
+/** What a measured branch hands back: the idea in a line, and the files. */
+export const MEASURED_BRANCH_SCHEMA = {
+  type: "object",
+  properties: {
+    hypothesis: {
+      type: "string",
+      description:
+        "What this branch changes and why it should move the score, at most 200 characters.",
+    },
+    files: {
+      type: "array",
+      maxItems: 8,
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          content: { type: "string", description: "The whole file." },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
+    risk: { type: "string" },
+  },
+  required: ["hypothesis", "files", "risk"],
+  additionalProperties: false,
+};
+export const MEASURE_LIMITS = { files: 8, bytes: 120000 };
 /** A branch in a search deeper than one level also names what to try next. */
 export const BRANCH_SCHEMA_DEEP = {
   ...BRANCH_SCHEMA,
@@ -2925,7 +2977,10 @@ export class Engine {
               tc.input,
               emit,
               set.delegationLimit - delegated,
+              climb,
             );
+            // Measured branches write to the folder and put it back.
+            lastTree = undefined;
             delegated += run.count;
             totalTokens += run.tokens;
             totalCost += run.cost;
@@ -3013,7 +3068,11 @@ export class Engine {
       const results: Awaited<ReturnType<typeof handle>>[] = [];
       if (
         r.toolCalls.some(
-          (tc) => tc.name === OBJECTIVE.name || tc.name === ATTEMPT.name,
+          (tc) =>
+            tc.name === OBJECTIVE.name ||
+            tc.name === ATTEMPT.name ||
+            (tc.name === EXPLORE.name &&
+              !!(tc.input as { measure?: unknown })?.measure),
         )
       )
         for (const tc of r.toolCalls) results.push(await handle(tc));
@@ -3547,6 +3606,8 @@ export class Engine {
     emit?: Emit,
     /** Sub-tasks this turn may still start; checked before anything is spent. */
     room = Infinity,
+    /** The turn, for branches that are built and scored. */
+    climb?: ClimbTurn,
   ) {
     const a = z
       .object({
@@ -3566,6 +3627,15 @@ export class Engine {
         role: z.string().max(40).optional(),
         depth: z.number().int().min(1).max(3).optional(),
         maxBranches: z.number().int().min(2).max(10).optional(),
+        measure: z
+          .object({
+            files: z
+              .array(z.string().trim().min(1).max(300))
+              .min(1)
+              .max(MEASURE_LIMITS.files),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .parse(input);
@@ -3602,6 +3672,15 @@ export class Engine {
     const pick = (i: number) =>
       (spread.length ? spread[i % spread.length] : available[0])?.id ??
       "worker";
+    if (a.measure)
+      return this.exploreMeasured(
+        s,
+        { ...a, approaches: kept, files: a.measure.files },
+        merged,
+        pick,
+        emit,
+        climb,
+      );
     let started = 0,
       tokens = 0,
       cost = 0;
@@ -3683,6 +3762,270 @@ export class Engine {
       tokens,
       cost,
       count: search.worked.length,
+    };
+  }
+  /**
+   * A path a measured branch may read or write: inside the working folder,
+   * not a link, and not one of the places the sandbox keeps commands out of.
+   * The harness reads and writes these itself, so the sandbox is not there
+   * to refuse them and this has to.
+   */
+  private workPath(folder: string, name: string) {
+    const target = resolve(folder, name);
+    if (!target.startsWith(folder + "/"))
+      throw new Error(`${name} is outside the working folder.`);
+    const home = realpathSync(homedir());
+    for (const kept of [...SECRETS, ...NO_PERSIST]) {
+      const guarded = join(home, kept);
+      if (target === guarded || target.startsWith(guarded + "/"))
+        throw new Error(`${name} is a protected path.`);
+    }
+    if (existsSync(target) && lstatSync(target).isSymbolicLink())
+      throw new Error(`${name} is a link, and links are not followed.`);
+    return target;
+  }
+  /**
+   * Branches that are built and scored. The thinking runs in parallel; the
+   * scoring runs one branch at a time in the real folder, because that is
+   * where ignored data lives and a copy would not have it. Every branch
+   * starts from the best attempt's tree and the folder is put back to it
+   * before the next, so the scores are of the branch and nothing else.
+   */
+  private async exploreMeasured(
+    s: Session,
+    a: {
+      question: string;
+      context?: string;
+      approaches: BranchIdea[];
+      files: string[];
+    },
+    merged: unknown[],
+    pick: (i: number) => string,
+    emit?: Emit,
+    t?: ClimbTurn,
+    // The result goes to the model as JSON and nowhere else; left loose so
+    // the confidence-scored result keeps its own shape for its callers.
+  ): Promise<{ result: any; tokens: number; cost: number; count: number }> {
+    const set = this.settings.get();
+    if (!t || !set.execution || set.executionScope !== "home")
+      throw new Error(
+        "Measured branches need the terminal switched on and set to your files in Settings.",
+      );
+    const o = this.store.objective(s.id);
+    if (!o)
+      throw new Error(
+        "Measured branches need an objective: call objective first, with the command that measures the score.",
+      );
+    const open = this.store.openAttempt(s.id);
+    if (open)
+      throw new Error(
+        `Attempt #${open.n} is open. Score or abandon it before branching.`,
+      );
+    if (t.auto)
+      return {
+        result: {
+          refused: true,
+          reason:
+            "The auto-loop cannot build branches in your files: it rewrites them, and an unattended loop has nobody to ask.",
+        },
+        tokens: 0,
+        cost: 0,
+        count: 0,
+      };
+    const folder = realpathSync(this.workFolder());
+    const base = bestOf(o.direction, this.store.attempts(s.id));
+    if (!base?.end_tree)
+      throw new Error(
+        "Measured branches start from a scored attempt with a checkpoint, and there is none yet.",
+      );
+    const now = this.checkpoints.snapshot(folder);
+    if (!now.ok)
+      throw new Error("Measured branches need checkpoints: " + now.why);
+    if (now.tree !== base.end_tree)
+      throw new Error(
+        `The folder differs from the best attempt (#${base.n}). Score what is there, or restore, so every branch starts from the same state.`,
+      );
+    const given: Record<string, string> = {};
+    let bytes = 0;
+    for (const name of a.files) {
+      const target = this.workPath(folder, name);
+      if (!existsSync(target)) throw new Error(`${name} does not exist.`);
+      const text = readFileSync(target, "utf8");
+      bytes += text.length;
+      if (bytes > MEASURE_LIMITS.bytes)
+        throw new Error(
+          `Those files pass ${MEASURE_LIMITS.bytes} characters together. Name fewer, or the part of the code the branches differ in.`,
+        );
+      given[name] = text;
+    }
+    const trustKey = Engine.trustKey(
+      s.id,
+      this.workFolder(),
+      set.commandNetwork,
+    );
+    if (!this.trusted.has(trustKey)) {
+      const allowed = await this.approve({
+        kind: "restore-checkpoint",
+        title: `Build and score ${a.approaches.length} branches in ${folder}?`,
+        detail: `Each branch rewrites these files, is scored with \`${o.command.slice(0, 200)}\`, and the folder is put back before the next:\n\n${a.files.join("\n")}\n\nAfterwards the folder holds the best branch if one beat attempt #${base.n} (${base.score}), and is as it is now otherwise. Every state is checkpointed.`,
+        ifDeclined:
+          "Nothing is written. The turn continues and is told you declined.",
+      });
+      if (!allowed)
+        return {
+          result: {
+            refused: true,
+            reason: "You declined, so no branch was built.",
+          },
+          tokens: 0,
+          cost: 0,
+          count: 0,
+        };
+    }
+    let tokens = 0,
+      cost = 0;
+    const built = await Promise.all(
+      a.approaches.map(async (c, i) => {
+        try {
+          const b = await this.delegateTask(
+            s,
+            {
+              role: pick(i),
+              label: c.name,
+              task: `Implement this one approach by rewriting the files in "files". Return every file you change, whole, under the same path, and only paths you were given. The result is scored by running "scoredBy"; you cannot run it, so change only what the approach needs and keep the rest working. Another worker is handling each alternative. Approach: ${c.name} — ${c.sketch}`,
+              input: JSON.stringify({
+                objective: o.spec,
+                scoredBy: o.command,
+                better: o.direction === "max" ? "higher" : "lower",
+                decision: a.question,
+                context: a.context ?? "",
+                files: given,
+              }),
+              schema: MEASURED_BRANCH_SCHEMA,
+            },
+            emit,
+          );
+          tokens += b.tokens;
+          cost += b.cost;
+          return { c, b, error: "" };
+        } catch (e) {
+          if (e instanceof Stopped) throw e;
+          return {
+            c,
+            b: null,
+            error: e instanceof Error ? e.message : "The worker failed.",
+          };
+        }
+      }),
+    );
+    const branches: Record<string, unknown>[] = [];
+    let stopped = "";
+    for (const { c, b, error } of built) {
+      const out = (b?.result.result ?? {}) as {
+        hypothesis?: string;
+        files?: { path: string; content: string }[];
+      };
+      const files = Array.isArray(out.files) ? out.files : [];
+      const stray = files.find((f) => !(f.path in given));
+      if (stopped || !b || !files.length || stray) {
+        branches.push({
+          name: c.name,
+          status: "not built",
+          reason: stopped
+            ? stopped
+            : !b
+              ? error
+              : stray
+                ? `It returned ${stray.path}, which is not one of the files it was given.`
+                : "It returned no files.",
+        });
+        continue;
+      }
+      const row = this.store.beginAttempt({
+        session: s.id,
+        hypothesis: `${c.name}: ${out.hypothesis ?? c.sketch}`,
+        start_tree: base.end_tree,
+      });
+      for (const f of files) {
+        const target = this.workPath(folder, f.path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, f.content);
+      }
+      const before = bestOf(o.direction, this.store.attempts(s.id));
+      const m = await this.measure(s, o, t);
+      const snap = this.checkpoints.snapshot(folder, `${s.id}-a${row.n}`);
+      const refused = "refused" in m;
+      const status: Attempt["status"] = refused
+        ? "abandoned"
+        : m.failed
+          ? "failed"
+          : !before || better(o.direction, m.score!, before.score!)
+            ? "improved"
+            : "worse";
+      this.store.updateAttempt(row.id, {
+        status,
+        score: refused ? null : m.score,
+        signature: refused ? "" : m.signature,
+        ...(refused ? { why: "the scoring command was declined" } : {}),
+        end_tree: snap.ok ? snap.tree : "",
+        diff: snap.ok
+          ? this.checkpoints.diffStat(folder, base.end_tree, snap.tree)
+          : "",
+        transcript: String(
+          (b.result as { transcript?: string }).transcript ?? "",
+        ),
+      });
+      const back = this.checkpoints.restore(
+        folder,
+        base.end_tree,
+        `${s.id}-branch-${row.n}`,
+      );
+      if (!back.ok)
+        throw new Error(
+          `The folder could not be put back after branch "${c.name}": ${back.why}. It holds that branch now.`,
+        );
+      branches.push({
+        name: c.name,
+        attempt: row.n,
+        status,
+        ...(refused
+          ? { reason: m.refused }
+          : m.failed
+            ? { exitCode: m.exitCode, failure: m.signature }
+            : { score: m.score }),
+        workedBy: b.result.role,
+      });
+      if (refused)
+        stopped = "Scoring was declined, so the rest were not built.";
+    }
+    const best = bestOf(o.direction, this.store.attempts(s.id));
+    const moved = !!best && best.n !== base.n && !!best.end_tree;
+    if (moved) {
+      const on = this.checkpoints.restore(
+        folder,
+        best.end_tree,
+        `${s.id}-adopt-${best.n}`,
+      );
+      if (!on.ok)
+        throw new Error(
+          `Branch #${best.n} scored best but could not be written back: ${on.why}. The folder holds attempt #${base.n}.`,
+        );
+    }
+    return {
+      result: {
+        decision: a.question,
+        branches,
+        ...(merged.length ? { mergedAsDuplicates: merged } : {}),
+        scoring:
+          "Scores were measured by the objective's command, one branch at a time from the same starting state.",
+        folder: moved
+          ? `The folder now holds attempt #${best!.n} (${best!.score}), the best branch.`
+          : `No branch beat attempt #${base.n} (${base.score}); the folder is as it was.`,
+        record: this.ledger(s),
+      },
+      tokens,
+      cost,
+      count: built.filter((x) => x.b).length,
     };
   }
   /**
@@ -4292,16 +4635,22 @@ export class Engine {
     t.ran({ command: o.command, exitCode: ran.raw.exitCode });
     const output = ran.raw.stdout + "\n" + ran.raw.stderr;
     const read = parseScore(output, ran.raw.exitCode, o.pattern);
-    const failed = ran.raw.exitCode !== 0 || read.score === null;
+    // No score at all, or a command that printed a number at the baseline
+    // and prints none now: that run crashed. A check read as pass or fail
+    // that exits non-zero has not crashed; it has scored 0.
+    const failed =
+      read.score === null ||
+      (o.reading === "number" && read.reading !== "number");
     return {
       exitCode: ran.raw.exitCode,
       score: failed ? null : read.score,
       reading: read.reading,
       failed,
-      signature: failed
-        ? failureSignature(output) ||
-          (ran.raw.timedOut ? "timed out" : "no score in the output")
-        : "",
+      signature:
+        failed || ran.raw.exitCode !== 0
+          ? failureSignature(output) ||
+            (ran.raw.timedOut ? "timed out" : "no score in the output")
+          : "",
       tail: output.trim().slice(-600),
       transcript: ran.result.transcript,
     };
@@ -4377,6 +4726,7 @@ export class Engine {
       direction: a.direction,
       pattern: a.pattern ?? null,
       timeout_ms: a.timeoutMs ?? 300000,
+      reading: had && !changed ? had.reading : null,
     });
     if (!had || changed) this.store.clearAttempts(s.id);
     else if (this.store.attempts(s.id).length)
@@ -4393,6 +4743,8 @@ export class Engine {
         reason: m.refused,
         note: "Nothing is recorded as the baseline until the scoring command has run once.",
       };
+    if (!m.failed)
+      this.store.setReading(s.id, m.reading as Objective["reading"]);
     const folder = this.workFolder();
     const snap = this.checkpoints.snapshot(folder, `${s.id}-a0`);
     const row = this.store.beginAttempt({
@@ -4416,7 +4768,14 @@ export class Engine {
             output: m.tail,
             note: "Get the scoring command to run and print a score before attempting anything: without a baseline no attempt can be said to have improved on it.",
           }
-        : {}),
+        : m.reading === "pass-fail"
+          ? {
+              note:
+                m.score === 0
+                  ? `The command printed no score line and exited ${m.exitCode}, so it is read as a check that fails now (0) and passes at 1. If it was meant to print a score, fix that and set the objective again.`
+                  : "The command printed no score line and exited 0, so it is read as a check that already passes (1). There is nothing above that to climb to; if it was meant to print a score, set a pattern.",
+            }
+          : {}),
       checkpoints: snap.ok
         ? "on: the folder can be put back to any scored attempt"
         : "off: " + snap.why,

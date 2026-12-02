@@ -19,6 +19,7 @@ const objective: Objective = {
   direction: "max",
   pattern: null,
   timeout_ms: 300000,
+  reading: "number",
   created_at: "2026-12-02T00:00:00.000Z",
 };
 const attempt = (n: number, over: Partial<Attempt> = {}): Attempt => ({

@@ -137,8 +137,8 @@
       "n": 23,
       "since": "2026-12-01",
       "domain": "Subagents",
-      "debt": "Best-first `explore` steers by each worker's self-reported confidence and has never run on a real turn; nothing shows it reaches as good a branch as working the whole tree",
-      "settle": "One live run on a real step-by-step problem; then score branches with a measured probe where execution is on, and compare against the full tree on a small case"
+      "debt": "Best-first `explore` below the first level still steers by each worker's self-reported confidence and has never run on a real turn. At depth 1 a conversation with an objective can score branches for real (`measure`, 2026-12-02), also never run live",
+      "settle": "One live run of measured branches on a real objective; then carry the measured score into the best-first queue and compare against the full tree on a small case"
     },
     {
       "n": 24,

@@ -44,7 +44,7 @@ export class Store {
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
   CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
-  CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,reading TEXT,created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,UNIQUE(session,n));
   PRAGMA user_version = 2;`);
     this.migrate();
@@ -589,10 +589,15 @@ export class Store {
     };
     this.db
       .prepare(
-        "INSERT INTO objectives VALUES(@session,@spec,@command,@direction,@pattern,@timeout_ms,@created_at) ON CONFLICT(session) DO UPDATE SET spec=@spec,command=@command,direction=@direction,pattern=@pattern,timeout_ms=@timeout_ms,created_at=@created_at",
+        "INSERT INTO objectives VALUES(@session,@spec,@command,@direction,@pattern,@timeout_ms,@reading,@created_at) ON CONFLICT(session) DO UPDATE SET spec=@spec,command=@command,direction=@direction,pattern=@pattern,timeout_ms=@timeout_ms,reading=@reading,created_at=@created_at",
       )
       .run(row);
     return row;
+  }
+  setReading(session: string, reading: Objective["reading"]) {
+    this.db
+      .prepare("UPDATE objectives SET reading=? WHERE session=?")
+      .run(reading, session);
   }
   objective(session: string) {
     return this.db

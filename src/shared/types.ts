@@ -1051,6 +1051,12 @@ export interface Objective {
   pattern: string | null;
   /** Wall-clock limit for one scoring run. */
   timeout_ms: number;
+  /**
+   * How the baseline was read: a printed number, or pass and fail by exit
+   * code. Kept so a later run that prints no number is a crash under the
+   * first and an ordinary failing check under the second.
+   */
+  reading: "number" | "pass-fail" | null;
   created_at: string;
 }
 /**

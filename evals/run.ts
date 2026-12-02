@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, Settings } from "../src/shared/types";
 import { TASKS, Task } from "./tasks";
 import { TASKS_V2 } from "./tasks-v2";
 import { TASKS_RESEARCH } from "./tasks-research";
+import { CLIMB_TASKS, runClimb } from "./climb";
 import { TreeNode } from "../src/shared/types";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -466,6 +467,12 @@ async function main() {
   // Research answers have no mechanical contract, so that suite is always judged.
   const judged = process.argv.includes("--judge") || suite === "research";
   const tasks = onlyTask ? all.filter((t) => t.id === onlyTask) : all;
+  // Work with a score to push has its own tasks and its own runner: a folder,
+  // a scoring command, and a grade measured here rather than read off the
+  // answer. See climb.ts.
+  const climbs = onlyTask
+    ? CLIMB_TASKS.filter((t) => t.id === onlyTask)
+    : CLIMB_TASKS;
   const repeat = Math.max(
     1,
     Number(
@@ -527,7 +534,9 @@ async function main() {
   for (const config of configs) {
     const rows: any[] = [];
     for (let run = 0; run < repeat; run++)
-      for (const row of await runSuite(config, live, tasks, judged))
+      for (const row of suite === "climb"
+        ? await runClimb(config, live, climbs)
+        : await runSuite(config, live, tasks, judged))
         rows.push({ ...row, run });
     const summary = summarise(config.name, rows);
     report.suites.push({ ...summary, rows });
