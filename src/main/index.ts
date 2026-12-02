@@ -29,6 +29,7 @@ import {
 import { Store, within } from "./store";
 import { CREDENTIALS, SettingsStore } from "./settings";
 import { Clients } from "./providers";
+import { Checkpoints } from "./checkpoint";
 import { Engine } from "./engine";
 import { guarded } from "./ipc";
 import { Improver, defaultRebuild } from "./improve";
@@ -214,17 +215,19 @@ app.whenReady().then(() => {
           ? "Trust for this conversation"
           : request.kind === "run-after-web" || request.kind === "run-command"
             ? "Run once"
-            : request.kind === "improve-run"
-              ? "Start the agent"
-              : request.kind === "push-docs"
-                ? "Push and open it"
-                : request.kind === "web-private"
-                  ? "Send it"
-                  : request.kind === "skill-graph-add"
-                    ? "Add it"
-                    : request.kind === "skill-graph-curate"
-                      ? "Write it"
-                      : "Spend it";
+            : request.kind === "restore-checkpoint"
+              ? "Put it back"
+              : request.kind === "improve-run"
+                ? "Start the agent"
+                : request.kind === "push-docs"
+                  ? "Push and open it"
+                  : request.kind === "web-private"
+                    ? "Send it"
+                    : request.kind === "skill-graph-add"
+                      ? "Add it"
+                      : request.kind === "skill-graph-curate"
+                        ? "Write it"
+                        : "Spend it";
       // A command on the user's files, a command after a web page, and a web
       // request under private memory each get a third answer: do this one and
       // stop asking for the conversation. The spend and improver prompts do
@@ -251,7 +254,16 @@ app.whenReady().then(() => {
     }
   };
   const clients = new Clients(settings);
-  engine = new Engine(store, settings, clients, undefined, undefined, askUser);
+  engine = new Engine(
+    store,
+    settings,
+    clients,
+    undefined,
+    undefined,
+    askUser,
+    undefined,
+    new Checkpoints(join(data, "checkpoints")),
+  );
   // Self-improvement. Gaps the engine records are debounced into runs; what
   // a run produces is a proposal, decided below like any other.
   // Asgard's own source, for self-improvement. The path in Settings wins.

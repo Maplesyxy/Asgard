@@ -96,6 +96,10 @@ What the rules can report depends on what was recorded, and the stored transcrip
 
 Two differences from provenance are deliberate. Inside a turn, Asgard still clears stale tool results to a pointer rather than applying provenance's pruning rules (duplicate output, stale reads, head and tail of long output): results here are already trimmed or digested on the way in, and every cleared body is one `tree_read` away. And the action record holds targets and outcomes, not tool inputs and outputs, so it is a ledger of what happened and not yet a replayable trajectory.
 
+### Attempt rounds
+
+A closed attempt's tool rounds are removed from the request and filed, and a rendered record stands in for them. That is the one place a turn's own rounds are dropped by outcome and not by age; see [scored work](scored-work.md). It costs one miss on the rolling breakpoint per closed attempt and never touches the settled prefix.
+
 ### Strain
 
 `strain()` scores each turn from facts the loop already has (largest prompt, characters cleared, rounds used, repeat hints, a raised or exhausted output budget, a failed compaction) and stores it in `Message.meta.strain`. Routine compaction is noted, not scored. The interface adds up the last three turns (`strained`, in `shared/types.ts` so both sides agree) and shows one line under the last reply when a conversation has outgrown its window. No model is involved.

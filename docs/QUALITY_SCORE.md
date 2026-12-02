@@ -41,6 +41,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | Headless | **B** | 4 tests; health, token, Origin refusal and exit-on-parent-death probed live 2026-12-01; two real turns sent through it 2026-12-02, one of them a command correctly refused | Nothing consumes it yet (tracked) |
 | Measuring (evals) | **C** | 3 test titles for the grader; two live runs; a rubric judge and a four-question research suite since 2026-12-02, run live once on one question | Two small suites; the first is at the ceiling for every configuration |
 | Packaging | **B** | `npm run dist` produced `Asgard-2026.12.1-arm64.dmg` on 2026-12-01; smoke boot passes | Unsigned and not notarized; no check that an installed build is not older than the data it opens beyond the message added 2026-12-01 |
+| Scored work | **C** | ~29 test titles: checkpoints against real git, attempts and the done-gate end to end with real commands in a scratch folder | Never run by a real model on a real objective; the done-gate's reading of a claim is a word match (tracked) |
 <!-- generated:end domains -->
 
 ## Architectural layers
@@ -62,6 +63,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 <!-- generated:start trend: `npm run docs` writes this table from docs/quality.json. Edit the data, not the table. -->
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | Scored work added for hill climbing: objectives and attempts as SQLite rows, shadow-git checkpoints with restore, a rendered record in place of raw attempt rounds, a done-gate on claims of success and a forced step back on a failure that survives three changes. New domain at C: tested, never live. |
 | 2026-12-02 | Deep research rebuilt after Anthropic's research system (Claude lead, quick-tier researchers in counted batches, supervisor check, citation pass); rules are recalled by subject instead of loaded into every chat; docs restructured (rules as bullets, front matter, generated index and tables, skills). No grade moved: one live research question ran, with no researchers sent. |
 | 2026-12-02 | Web fetch: DNS rebinding closed by pinning each hop to its validated address, run live. Skills: 1 test to 11 and a link-following bug fixed, still C with no live use. Store: first-build databases tested. |
 | 2026-12-02 | Renderer D to C, `index.ts` and preload C to B: first interface run and guard tests. Skill graph, script tool and self-improvement C to B: each exercised for real (the skill graph run found a bug, fixed the same day; so did the first declined command). Privacy boundary, free pool and headless held at B with live evidence added. Reasoning loop, subagents, Browserbase and measuring are still C: each needs a Claude turn in the installed app or a key that is not on this machine. |

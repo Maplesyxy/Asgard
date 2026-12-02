@@ -3,7 +3,7 @@ description: ReAct check, capability switches, auto-loop, reviewer checks
 covers: [src/main/engine.ts, src/main/context.ts]
 tests: yes
 live: reviewer checks: never
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 ---
 # The reasoning loop and its checks
 
@@ -18,6 +18,8 @@ Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/cont
 - An unreadable verdict stops the loop. Test: "an unreadable completeness verdict stops the loop rather than spinning it".
 - A reviewer's check may only look: nothing that writes, installs, deletes or reaches the network. Test: "only commands that look are accepted as reviewer checks".
 - A check that passes costs no revision, and one that fails buys exactly one. Tests: "a reviewer's check is run by the harness and a pass costs no revision", "a reviewer's check that fails buys exactly one revision".
+- An answer that claims success is held to the commands the turn ran: see the done-gate in [scored work](scored-work.md). Test: "success claimed after a change that was then checked passes with no extra call".
+- A failure that survives three different changes forces one reply with no tools; three runs of one unchanged state do not. Test: "three runs of one unchanged failure are a repeat, not a reason to step back".
 - No checks are offered on a turn that ran nothing. Test: "a turn that ran nothing is reviewed as before, with no checks offered".
 
 ## How it works

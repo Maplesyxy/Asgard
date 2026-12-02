@@ -900,6 +900,7 @@ export interface ConsentRequest {
     | "trust-folder"
     | "run-after-web"
     | "run-command"
+    | "restore-checkpoint"
     | "improve-run"
     | "push-docs"
     | "spend-turn"
@@ -1031,4 +1032,54 @@ declare global {
   interface Window {
     asgard: API;
   }
+}
+// ---- scored work ----------------------------------------------------------
+// One objective per conversation and the attempts made at it. Rows of strict
+// fields: the model writes `hypothesis` and `why`, both capped, and the
+// harness writes the rest from the command it ran.
+export const HYPOTHESIS_CHARS = 200;
+export const SPEC_CHARS = 600;
+export type Direction = "max" | "min";
+export interface Objective {
+  session: string;
+  /** What is being optimised, in the user's terms. */
+  spec: string;
+  /** The command whose output carries the score. */
+  command: string;
+  direction: Direction;
+  /** A regular expression with one group, or null for the default reading. */
+  pattern: string | null;
+  /** Wall-clock limit for one scoring run. */
+  timeout_ms: number;
+  created_at: string;
+}
+/**
+ * `improved` beat the best at the time it was scored; `worse` was measured
+ * and did not; `failed` could not be measured (the command exited non-zero
+ * or printed no score); `abandoned` was closed without being scored.
+ */
+export type AttemptStatus =
+  "running" | "improved" | "worse" | "failed" | "abandoned";
+export interface Attempt {
+  id: string;
+  session: string;
+  /** Position in the conversation, from 0 (the baseline). */
+  n: number;
+  /** Written by the model before the attempt started. */
+  hypothesis: string;
+  status: AttemptStatus;
+  score: number | null;
+  /** The failure named so that the same one twice reads as the same. */
+  signature: string;
+  /** One line from the model on why it did not work, given afterwards. */
+  why: string;
+  /** Checkpoint trees: the folder as the attempt found it and left it. */
+  start_tree: string;
+  end_tree: string;
+  /** Size of the change, from the two trees. */
+  diff: string;
+  /** Memory path of the attempt's raw rounds, for reading on demand. */
+  transcript: string;
+  created_at: string;
+  closed_at: string | null;
 }

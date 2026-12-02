@@ -14,3 +14,6 @@ import "./project.test";
 import "./rules-scope.test";
 import "./research.test";
 import "./docs.test";
+import "./checkpoint.test";
+import "./attempts.test";
+import "./climb.test";

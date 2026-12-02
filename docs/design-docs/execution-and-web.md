@@ -16,6 +16,7 @@ Code: src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browse
 - A command on the user's files asks, with the command and its purpose shown. Test: "every command on the user's files asks, with the command and its purpose shown; 'always' stops the asking for that conversation; the allowlist never asks".
 - A command after a web read always asks. Test: "the allowlist never covers a command that follows a web page".
 - The allowlist matches whole commands and is void on shell chaining. Test: "the allowlist matches whole commands and is void on shell chaining".
+- Putting the working folder back to a checkpoint is asked like a command, and the harness's own git calls take no text from a model: see [scored work](scored-work.md). Test: "a restore to a tree that was never recorded is refused and changes nothing".
 - The auto-loop cannot run commands on the user's files. Test: "the auto-loop cannot run commands against the user's files".
 - A fetch reaches only the public web, on every redirect hop, at the address that was validated. Tests: "fetching refuses anything that is not the public web", "every redirect hop is resolved, checked and pinned on its own", "a name that answers public when checked and private afterwards is never connected to at the private address".
 - The body cap stops the download. Test: "the body cap stops the download instead of measuring it afterwards".

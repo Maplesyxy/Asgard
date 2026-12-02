@@ -27,6 +27,20 @@ import {
 import { Attachments, StoredAttachment, slug } from "./attachments";
 import type { Gap, GapKind } from "../shared/types";
 import { Executor, RunResult } from "./executor";
+import { Checkpoints } from "./checkpoint";
+import {
+  Attempt,
+  GateRun,
+  Objective,
+  bestOf,
+  better,
+  doneGate,
+  failureSignature,
+  parseScore,
+  patternIssue,
+  renderLedger,
+  stuck,
+} from "./attempts";
 import { ANCHOR_FLOOR, condense } from "./condense";
 import { Curation, SkillGraph, WebsiteEntry } from "./skillgraph";
 import { SCRIPT, runScript, ToolFn } from "./script";
@@ -622,6 +636,101 @@ export const RUN: ToolDefinition = {
     additionalProperties: false,
   },
 };
+/**
+ * Scored work. Offered only where commands run on the user's files: the
+ * isolated sandbox starts empty for every command, so nothing there persists
+ * to be improved between two runs.
+ */
+export const OBJECTIVE: ToolDefinition = {
+  name: "objective",
+  description:
+    "Set what this conversation is optimising, once, when the work has a number to push: a score, a win rate, a loss, a count of passing tests. Give the command that measures it. The harness runs that command itself, reads the score off its output and records the current state as attempt #0, the baseline. From then on work in attempts (see `attempt`): the harness keeps the record of what was tried and what each scored, and that record -- not your memory of the conversation -- is what later turns see. Do not set one for a question, a lookup or a one-line fix.",
+  input_schema: {
+    type: "object",
+    properties: {
+      spec: {
+        type: "string",
+        description:
+          "What is being optimised and any constraint on it, in the user's terms. At most 600 characters; it is shown on every later turn.",
+      },
+      command: {
+        type: "string",
+        description:
+          "The shell command that measures the current state. Best is one that prints a line such as `score: 0.812`; with no such line and no pattern it is read as pass or fail from its exit code.",
+      },
+      direction: {
+        type: "string",
+        enum: ["max", "min"],
+        description: "Whether a higher or a lower score is better.",
+      },
+      pattern: {
+        type: "string",
+        description:
+          "Optional regular expression with one group around the number, for output the default reading (`score|metric|accuracy|loss|... : <number>`) would miss. The last match is the score.",
+      },
+      timeoutMs: {
+        type: "integer",
+        description:
+          "Limit for one scoring run, default 300000, at most 600000.",
+      },
+      replace: {
+        type: "boolean",
+        description:
+          "Set true to change the way of scoring after attempts exist. Their scores stop being comparable, so the record starts again from a new baseline.",
+      },
+    },
+    required: ["spec", "command", "direction"],
+    additionalProperties: false,
+  },
+};
+export const ATTEMPT: ToolDefinition = {
+  name: "attempt",
+  description:
+    "One try at the objective, from idea to measured result. `begin` before changing anything, with the hypothesis in one line: what you are changing and why it should move the score. Then make the change with `run`. `score` has the harness run the objective's command, compare with the best so far and close the attempt; you do not report the score, the harness reads it. `abandon` closes an attempt that is not worth scoring, with one line on why. `restore` puts the folder back to the best attempt (or to attempt `to`). When an attempt closes its tool rounds leave this conversation and one line stays in the record, so say what you learned in `learned` on the next `begin` -- that line is all a later attempt will know of it. One idea per attempt: two changes scored together tell you nothing about either.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["begin", "score", "abandon", "restore"],
+      },
+      hypothesis: {
+        type: "string",
+        description:
+          "For begin: the change and why it should help, at most 200 characters.",
+      },
+      learned: {
+        type: "string",
+        description:
+          "For begin: why the previous attempt did not improve the score, if it did not. At most 200 characters; stored on that attempt.",
+      },
+      why: {
+        type: "string",
+        description:
+          "For abandon: why it is not worth scoring, at most 200 characters.",
+      },
+      to: {
+        type: "integer",
+        description:
+          "For restore: the attempt number to return to. Omit for the best.",
+      },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+export const STEP_BACK = "Proceed on that basis. Tools are available again.";
+/** What a scoring tool needs from the turn it runs in. */
+interface ClimbTurn {
+  webRead: () => boolean;
+  emit?: Emit;
+  auto: boolean;
+  messages: WireMessage[];
+  /** First message of the open attempt's rounds in `messages`. */
+  state: { openFrom: number };
+  /** Tell the turn a scoring run happened, so the done-gate counts it. */
+  ran: (run: GateRun) => void;
+}
 export const FETCH: ToolDefinition = {
   name: "fetch_url",
   description:
@@ -1132,6 +1241,12 @@ export class Engine {
         network: settings.get().commandNetwork,
       }),
     ),
+    /**
+     * Snapshots of the working folder, kept outside it. The default is a
+     * scratch directory so a test never writes beside real data; main passes
+     * the app's own data folder.
+     */
+    public checkpoints: Checkpoints = new Checkpoints(),
   ) {}
   /** Addresses fetched per session, by the model, a script or a delegate. */
   private fetchedUrls = new Map<string, Set<string>>();
@@ -2247,6 +2362,27 @@ export class Engine {
       used = 0;
     const runs: { command: string; exitCode: number | null; tail: string }[] =
       [];
+    // The same commands with the folder's tree before and after each, for
+    // the done-gate: a claim of success is held to what ran after the last
+    // change.
+    const gate: GateRun[] = [];
+    let lastTree: string | undefined;
+    // One failure surviving three different states of the work is a wrong
+    // idea being patched; the next call is then reasoning only.
+    const stuckSeen = new Map<string, Set<string>>();
+    let stuckOn = "",
+      reflecting = false;
+    // Rounds of an attempt left open by an earlier turn are not in this
+    // request (the stored transcript holds text only), so this turn's part
+    // of it starts here.
+    const climb: ClimbTurn = {
+      webRead: () => webRead,
+      emit,
+      auto,
+      messages,
+      state: { openFrom: messages.length },
+      ran: (run) => gate.push(run),
+    };
     // What this turn did through tools, kept with the reply so a later
     // compaction can say what was changed, run and read from the record
     // rather than from the model's account of it.
@@ -2282,6 +2418,10 @@ export class Engine {
         ? this.availableRoles(s)
         : [];
       const canDelegate = roles.length > 0 && set.delegationLimit > 0;
+      const canClimb =
+        set.execution &&
+        this.executor.available() &&
+        set.executionScope === "home";
       // Three capability groups the user turns on separately: deep research
       // gives subagents, branching gives the tree-shaped tools, and meshing
       // lets the models argue with each other.
@@ -2316,7 +2456,8 @@ export class Engine {
           // would change the request prefix mid-turn (cache miss, and a
           // prefix mismatch for replayed thinking blocks). tool_choice: none
           // is a parameter outside system/tools/messages, so it is free.
-          toolChoice: finalize ? { type: "none" as const } : undefined,
+          toolChoice:
+            finalize || reflecting ? { type: "none" as const } : undefined,
           tools: ((base: ToolDefinition[]) => [
             ...base,
             ...(set.execution && this.executor.available()
@@ -2329,6 +2470,7 @@ export class Engine {
             this.executor.node()
               ? [SCRIPT]
               : []),
+            ...(canClimb ? [OBJECTIVE, ATTEMPT] : []),
             // Offered whenever the session allows them, so the tool list --
             // part of the cached prefix -- does not change from turn to turn.
             // A turn that is handling private memory asks the user at
@@ -2404,6 +2546,19 @@ export class Engine {
         });
         continue;
       }
+      // The step back: the model was asked to reason with no tools, and has.
+      // That reply is part of the work, not the answer, so the loop goes on.
+      if (reflecting && !finalize && !r.toolCalls.length && r.text.trim()) {
+        reflecting = false;
+        this.result(r.logId, "stepped back");
+        messages.push(r.wire);
+        messages.push({
+          role: "user",
+          content: `<system-reminder>${STEP_BACK}</system-reminder>`,
+        });
+        continue;
+      }
+      reflecting = false;
       if (!r.toolCalls.length)
         return {
           ...r,
@@ -2416,6 +2571,7 @@ export class Engine {
           sources,
           stats: stats(),
           runs,
+          gate,
           actions,
           escalate: undefined as string | undefined,
         };
@@ -2444,6 +2600,7 @@ export class Engine {
           sources,
           stats: stats(),
           runs,
+          gate,
           actions,
           escalate: why,
         };
@@ -2508,331 +2665,359 @@ export class Engine {
       const sent = r.toolCalls.filter(researching);
       const batch = sent.length ? ++batches : 0;
       if (batch === 1) this.saveResearchPlan(s, r.text, sent);
-      const results = await Promise.all(
-        r.toolCalls.map(async (tc) => {
-          try {
-            if (tc.name === SCRIPT.name) {
-              if (!set.execution || !this.executor.available())
-                throw new Error(
-                  "Sandboxed execution is switched off in Settings.",
-                );
-              const a = z
-                .object({ code: z.string().min(1).max(50000) })
-                .strict()
-                .parse(tc.input);
-              // Exactly the tools this turn could call directly, answered by
-              // the same code paths, so a script widens nothing.
-              const scriptTools: Record<string, ToolFn> = {};
-              for (const t of TOOLS)
-                scriptTools[t.name] = (input) =>
-                  this.tool(s, provider, t.name, input);
-              const web = set.webAccess && !this.handlingPrivate(s);
-              if (web)
-                scriptTools[FETCH.name] = async (input) => {
-                  const page = await this.fetchUrl(s, input, emit);
-                  webRead = true;
-                  totalTokens += page.tokens;
-                  totalCost += page.cost;
-                  this.noteSource(s, sources, page.result);
-                  return page.result;
-                };
-              if (web && this.settings.has("brave"))
-                scriptTools[SEARCH.name] = async (input) =>
-                  (await this.search(s, input, emit)).result;
-              const ran = await runScript(
-                this.executor,
-                a.code,
-                scriptTools,
-                (name) =>
-                  emit?.({
-                    sessionId: s.id,
-                    type: "tool",
-                    name: `script → ${name}`,
-                  }),
+      const handle = async (tc: (typeof r.toolCalls)[number]) => {
+        try {
+          if (tc.name === OBJECTIVE.name || tc.name === ATTEMPT.name) {
+            if (!canClimb)
+              throw new Error(
+                "Scored work needs the terminal switched on and set to your files in Settings: the isolated sandbox starts empty for every command, so nothing persists there to improve.",
               );
-              const scripted: Record<string, unknown> = {
-                stdout: ran.output,
-                calls: ran.calls,
-                ...(ran.error ? { error: ran.error } : {}),
-                ...(ran.truncated ? { truncated: true } : {}),
-              };
-              this.condenseOutput(s, "script", "script", scripted);
-              scripted.output = scripted.stdout;
-              delete scripted.stdout;
-              return {
-                id: tc.id,
-                content: await this.compress(s, "script", scripted),
-                error: false,
-              };
-            }
-            if (tc.name === REPORT_GAP.name) {
-              const a = z
-                .object({
-                  title: z.string().min(3).max(200),
-                  detail: z.string().min(1).max(6000),
-                })
-                .strict()
-                .parse(tc.input);
-              // "Not for settings the user has turned off" is a rule the
-              // model cannot follow for a tool it was never shown, so the
-              // one case the engine can see is answered here: nothing goes
-              // to the ledger and no coding agent is started over a switch.
-              const off = settingGap(a.title, set.execution);
-              if (off)
-                return {
-                  id: tc.id,
-                  content: JSON.stringify({ recorded: false, note: off }),
-                  error: false,
-                };
-              const gap = this.recordGap(
-                s,
-                "model_reported",
-                a.title,
-                a.detail,
-              );
-              return {
-                id: tc.id,
-                content: JSON.stringify({
-                  recorded: true,
-                  seen: gap.count,
-                  note: "Logged. Asgard will propose a code change for the user to approve; do not promise it will be fixed, and do not report it again this conversation.",
-                }),
-                error: false,
-              };
-            }
-            if (tc.name === IDEATE.name) {
-              if (!canConvene)
-                throw new Error(
-                  "Meshing is switched off for this turn, so ideation across models is unavailable.",
-                );
-              if (delegated >= set.delegationLimit)
-                throw new Error("Delegation limit reached for this turn.");
-              const batch = await this.ideate(
-                s,
-                tc.input,
-                emit,
-                set.delegationLimit - delegated,
-              );
-              delegated += batch.count;
-              totalTokens += batch.tokens;
-              totalCost += batch.cost;
-              convened.push(...batch.result.proposedBy);
-              return {
-                id: tc.id,
-                content: await this.compress(s, "ideate", batch.result),
-                error: false,
-              };
-            }
-            if (tc.name === CRITIQUE.name) {
-              if (!canBranch)
-                throw new Error(
-                  "Branching is switched off for this turn, so the search critique is unavailable.",
-                );
-              if (delegated >= set.delegationLimit)
-                throw new Error("Delegation limit reached for this turn.");
-              delegated++;
-              const seen = await this.critiqueSearch(s, tc.input, emit);
-              totalTokens += seen.tokens;
-              totalCost += seen.cost;
-              return {
-                id: tc.id,
-                content: await this.compress(s, "critique", seen.result),
-                error: false,
-              };
-            }
-            if (tc.name === RUN.name) {
-              if (!set.execution)
-                throw new Error(
-                  "Sandboxed execution is switched off in Settings.",
-                );
-              const ran = await this.runCommand(
-                s,
-                tc.input,
-                webRead,
-                emit,
-                auto,
-              );
-              if ("exitCode" in ran.result) {
-                const command = String(
-                  (tc.input as { command?: unknown })?.command ?? "",
-                ).slice(0, 400);
-                runs.push({
-                  command,
-                  exitCode: ran.result.exitCode ?? null,
-                  tail: (ran.result.stderr + "\n" + ran.result.stdout)
-                    .trim()
-                    .slice(-400),
-                });
-                this.condenseOutput(s, "run", command, ran.result);
-              }
-              return {
-                id: tc.id,
-                content: await this.compress(s, "run", ran.result),
-                error: false,
-              };
-            }
-            if (tc.name === SKILL_GRAPH.name) {
-              const done = await this.skillGraphTool(s, tc.input, emit, auto);
-              return {
-                id: tc.id,
-                content: await this.compress(s, "skill_graph", done),
-                error: false,
-              };
-            }
-            if (tc.name === CONSULT.name) {
-              const seen = await this.consult(s, tc.input, emit);
-              totalTokens += seen.tokens;
-              totalCost += seen.cost;
-              convened.push(...seen.participants);
-              return {
-                id: tc.id,
-                content: await this.compress(s, "consult", seen.result),
-                error: false,
-              };
-            }
-            if (tc.name === SEARCH.name) {
-              if (!set.webAccess)
-                throw new Error("Web access is switched off in Settings.");
-              const found = await this.search(s, tc.input, emit);
-              // A search result is a list of addresses the model has not
-              // opened yet, so the turn is not yet downstream of a page and
-              // `webRead` stays false until something is actually fetched.
-              return {
-                id: tc.id,
-                content: await this.compress(s, "web_search", found.result),
-                error: false,
-              };
-            }
-            if (tc.name === FETCH.name) {
-              if (!set.webAccess)
-                throw new Error("Web access is switched off in Settings.");
-              const page = await this.fetchUrl(s, tc.input, emit);
-              webRead = true;
-              totalTokens += page.tokens;
-              totalCost += page.cost;
-              this.noteSource(s, sources, page.result);
-              return {
-                id: tc.id,
-                content: await this.compress(s, "fetch_url", page.result),
-                error: false,
-              };
-            }
-            if (tc.name === EXPERIMENT.name) {
-              if (!canBranch)
-                throw new Error(
-                  "Branching is switched off for this turn, so experiments are unavailable.",
-                );
-              if (delegated >= set.delegationLimit)
-                throw new Error("Delegation limit reached for this turn.");
-              delegated++;
-              const step = await this.experiment(s, tc.input, emit, {
-                execution: set.execution,
-                webRead,
-              });
-              totalTokens += step.tokens;
-              totalCost += step.cost;
-              return {
-                id: tc.id,
-                content: await this.compress(s, "experiment", step.result),
-                error: false,
-              };
-            }
-            if (tc.name === EXPLORE.name) {
-              if (!canBranch)
-                throw new Error(
-                  "Branching is switched off for this turn, so explore is unavailable.",
-                );
-              // The room is handed in so the limit is checked before any
-              // branch is paid for, not after all of them have run.
-              const run = await this.explore(
-                s,
-                tc.input,
-                emit,
-                set.delegationLimit - delegated,
-              );
-              delegated += run.count;
-              totalTokens += run.tokens;
-              totalCost += run.cost;
-              return {
-                id: tc.id,
-                content: await this.compress(s, "explore", run.result),
-                error: false,
-              };
-            }
-            if (tc.name === COUNCIL.name) {
-              if (!canConvene)
-                throw new Error(
-                  "Meshing is switched off for this turn, or no council roles are available.",
-                );
-              if (delegated >= set.delegationLimit)
-                throw new Error("Delegation limit reached for this turn.");
-              delegated++;
-              const met = await this.council(s, tc.input, emit);
-              totalTokens += met.tokens;
-              totalCost += met.cost;
-              convened.push(...met.participants);
-              return {
-                id: tc.id,
-                content: this.trim(s, met.result),
-                error: false,
-              };
-            }
-            if (tc.name === DELEGATE.name) {
-              if (!canDelegate) throw new Error("Delegation is not available.");
-              if (researching(tc) && batch > RESEARCH_BATCHES)
-                throw new Error(
-                  `Research is limited to ${RESEARCH_BATCHES} batches of researchers a turn, and both have run. Write the answer from what was read and say which parts are unverified.`,
-                );
-              if (delegated >= set.delegationLimit)
-                throw new Error(
-                  `Delegation limit reached (${set.delegationLimit} sub-tasks per turn). Finish this turn yourself.`,
-                );
-              delegated++;
-              const sub = await this.delegateTask(s, tc.input, emit);
-              totalTokens += sub.tokens;
-              totalCost += sub.cost;
-              // A delegate that read the web puts this turn downstream of
-              // those pages exactly as a direct fetch would.
-              if (sub.fetched.length) webRead = true;
-              for (const f of sub.fetched) this.noteSource(s, sources, f);
-              // What the lead needs to supervise a researcher: how much it
-              // read, and whether it cites anything it did not open.
-              if (researching(tc))
-                (sub.result as Record<string, unknown>).checked = checkResearch(
-                  sub.result.result,
-                  sub.fetched.map((f) => f.url),
-                );
-              return {
-                id: tc.id,
-                content: await this.compress(s, "delegate", sub.result),
-                error: false,
-              };
-            }
+            const done =
+              tc.name === OBJECTIVE.name
+                ? await this.objectiveTool(s, tc.input, climb)
+                : await this.attemptTool(s, tc.input, climb);
+            // A restore or a scoring run may have changed the folder.
+            lastTree = undefined;
             return {
               id: tc.id,
-              content: await this.compress(
-                s,
-                tc.name,
-                this.tool(s, provider, tc.name, tc.input),
-              ),
+              content: await this.compress(s, tc.name, done),
               error: false,
             };
-          } catch (e) {
+          }
+          if (tc.name === SCRIPT.name) {
+            if (!set.execution || !this.executor.available())
+              throw new Error(
+                "Sandboxed execution is switched off in Settings.",
+              );
+            const a = z
+              .object({ code: z.string().min(1).max(50000) })
+              .strict()
+              .parse(tc.input);
+            // Exactly the tools this turn could call directly, answered by
+            // the same code paths, so a script widens nothing.
+            const scriptTools: Record<string, ToolFn> = {};
+            for (const t of TOOLS)
+              scriptTools[t.name] = (input) =>
+                this.tool(s, provider, t.name, input);
+            const web = set.webAccess && !this.handlingPrivate(s);
+            if (web)
+              scriptTools[FETCH.name] = async (input) => {
+                const page = await this.fetchUrl(s, input, emit);
+                webRead = true;
+                totalTokens += page.tokens;
+                totalCost += page.cost;
+                this.noteSource(s, sources, page.result);
+                return page.result;
+              };
+            if (web && this.settings.has("brave"))
+              scriptTools[SEARCH.name] = async (input) =>
+                (await this.search(s, input, emit)).result;
+            const ran = await runScript(
+              this.executor,
+              a.code,
+              scriptTools,
+              (name) =>
+                emit?.({
+                  sessionId: s.id,
+                  type: "tool",
+                  name: `script → ${name}`,
+                }),
+            );
+            const scripted: Record<string, unknown> = {
+              stdout: ran.output,
+              calls: ran.calls,
+              ...(ran.error ? { error: ran.error } : {}),
+              ...(ran.truncated ? { truncated: true } : {}),
+            };
+            this.condenseOutput(s, "script", "script", scripted);
+            scripted.output = scripted.stdout;
+            delete scripted.stdout;
+            return {
+              id: tc.id,
+              content: await this.compress(s, "script", scripted),
+              error: false,
+            };
+          }
+          if (tc.name === REPORT_GAP.name) {
+            const a = z
+              .object({
+                title: z.string().min(3).max(200),
+                detail: z.string().min(1).max(6000),
+              })
+              .strict()
+              .parse(tc.input);
+            // "Not for settings the user has turned off" is a rule the
+            // model cannot follow for a tool it was never shown, so the
+            // one case the engine can see is answered here: nothing goes
+            // to the ledger and no coding agent is started over a switch.
+            const off = settingGap(a.title, set.execution);
+            if (off)
+              return {
+                id: tc.id,
+                content: JSON.stringify({ recorded: false, note: off }),
+                error: false,
+              };
+            const gap = this.recordGap(s, "model_reported", a.title, a.detail);
             return {
               id: tc.id,
               content: JSON.stringify({
-                error:
-                  e instanceof z.ZodError
-                    ? "Invalid tool arguments."
-                    : e instanceof Error
-                      ? e.message
-                      : "Tool failed.",
+                recorded: true,
+                seen: gap.count,
+                note: "Logged. Asgard will propose a code change for the user to approve; do not promise it will be fixed, and do not report it again this conversation.",
               }),
-              error: true,
+              error: false,
             };
           }
-        }),
-      );
+          if (tc.name === IDEATE.name) {
+            if (!canConvene)
+              throw new Error(
+                "Meshing is switched off for this turn, so ideation across models is unavailable.",
+              );
+            if (delegated >= set.delegationLimit)
+              throw new Error("Delegation limit reached for this turn.");
+            const batch = await this.ideate(
+              s,
+              tc.input,
+              emit,
+              set.delegationLimit - delegated,
+            );
+            delegated += batch.count;
+            totalTokens += batch.tokens;
+            totalCost += batch.cost;
+            convened.push(...batch.result.proposedBy);
+            return {
+              id: tc.id,
+              content: await this.compress(s, "ideate", batch.result),
+              error: false,
+            };
+          }
+          if (tc.name === CRITIQUE.name) {
+            if (!canBranch)
+              throw new Error(
+                "Branching is switched off for this turn, so the search critique is unavailable.",
+              );
+            if (delegated >= set.delegationLimit)
+              throw new Error("Delegation limit reached for this turn.");
+            delegated++;
+            const seen = await this.critiqueSearch(s, tc.input, emit);
+            totalTokens += seen.tokens;
+            totalCost += seen.cost;
+            return {
+              id: tc.id,
+              content: await this.compress(s, "critique", seen.result),
+              error: false,
+            };
+          }
+          if (tc.name === RUN.name) {
+            if (!set.execution)
+              throw new Error(
+                "Sandboxed execution is switched off in Settings.",
+              );
+            const before = lastTree ?? this.treeNow();
+            const ran = await this.runCommand(s, tc.input, webRead, emit, auto);
+            if ("exitCode" in ran.result) {
+              const command = String(
+                (tc.input as { command?: unknown })?.command ?? "",
+              ).slice(0, 400);
+              const after = this.treeNow();
+              lastTree = after;
+              gate.push({
+                command,
+                exitCode: ran.result.exitCode ?? null,
+                ...(before && after ? { before, after } : {}),
+              });
+              if (ran.result.exitCode !== 0) {
+                const sig = failureSignature(
+                  ran.result.stdout + "\n" + ran.result.stderr,
+                );
+                if (stuck(stuckSeen, sig, after ?? command)) stuckOn = sig;
+              }
+              runs.push({
+                command,
+                exitCode: ran.result.exitCode ?? null,
+                tail: (ran.result.stderr + "\n" + ran.result.stdout)
+                  .trim()
+                  .slice(-400),
+              });
+              this.condenseOutput(s, "run", command, ran.result);
+            }
+            return {
+              id: tc.id,
+              content: await this.compress(s, "run", ran.result),
+              error: false,
+            };
+          }
+          if (tc.name === SKILL_GRAPH.name) {
+            const done = await this.skillGraphTool(s, tc.input, emit, auto);
+            return {
+              id: tc.id,
+              content: await this.compress(s, "skill_graph", done),
+              error: false,
+            };
+          }
+          if (tc.name === CONSULT.name) {
+            const seen = await this.consult(s, tc.input, emit);
+            totalTokens += seen.tokens;
+            totalCost += seen.cost;
+            convened.push(...seen.participants);
+            return {
+              id: tc.id,
+              content: await this.compress(s, "consult", seen.result),
+              error: false,
+            };
+          }
+          if (tc.name === SEARCH.name) {
+            if (!set.webAccess)
+              throw new Error("Web access is switched off in Settings.");
+            const found = await this.search(s, tc.input, emit);
+            // A search result is a list of addresses the model has not
+            // opened yet, so the turn is not yet downstream of a page and
+            // `webRead` stays false until something is actually fetched.
+            return {
+              id: tc.id,
+              content: await this.compress(s, "web_search", found.result),
+              error: false,
+            };
+          }
+          if (tc.name === FETCH.name) {
+            if (!set.webAccess)
+              throw new Error("Web access is switched off in Settings.");
+            const page = await this.fetchUrl(s, tc.input, emit);
+            webRead = true;
+            totalTokens += page.tokens;
+            totalCost += page.cost;
+            this.noteSource(s, sources, page.result);
+            return {
+              id: tc.id,
+              content: await this.compress(s, "fetch_url", page.result),
+              error: false,
+            };
+          }
+          if (tc.name === EXPERIMENT.name) {
+            if (!canBranch)
+              throw new Error(
+                "Branching is switched off for this turn, so experiments are unavailable.",
+              );
+            if (delegated >= set.delegationLimit)
+              throw new Error("Delegation limit reached for this turn.");
+            delegated++;
+            const step = await this.experiment(s, tc.input, emit, {
+              execution: set.execution,
+              webRead,
+            });
+            totalTokens += step.tokens;
+            totalCost += step.cost;
+            return {
+              id: tc.id,
+              content: await this.compress(s, "experiment", step.result),
+              error: false,
+            };
+          }
+          if (tc.name === EXPLORE.name) {
+            if (!canBranch)
+              throw new Error(
+                "Branching is switched off for this turn, so explore is unavailable.",
+              );
+            // The room is handed in so the limit is checked before any
+            // branch is paid for, not after all of them have run.
+            const run = await this.explore(
+              s,
+              tc.input,
+              emit,
+              set.delegationLimit - delegated,
+            );
+            delegated += run.count;
+            totalTokens += run.tokens;
+            totalCost += run.cost;
+            return {
+              id: tc.id,
+              content: await this.compress(s, "explore", run.result),
+              error: false,
+            };
+          }
+          if (tc.name === COUNCIL.name) {
+            if (!canConvene)
+              throw new Error(
+                "Meshing is switched off for this turn, or no council roles are available.",
+              );
+            if (delegated >= set.delegationLimit)
+              throw new Error("Delegation limit reached for this turn.");
+            delegated++;
+            const met = await this.council(s, tc.input, emit);
+            totalTokens += met.tokens;
+            totalCost += met.cost;
+            convened.push(...met.participants);
+            return {
+              id: tc.id,
+              content: this.trim(s, met.result),
+              error: false,
+            };
+          }
+          if (tc.name === DELEGATE.name) {
+            if (!canDelegate) throw new Error("Delegation is not available.");
+            if (researching(tc) && batch > RESEARCH_BATCHES)
+              throw new Error(
+                `Research is limited to ${RESEARCH_BATCHES} batches of researchers a turn, and both have run. Write the answer from what was read and say which parts are unverified.`,
+              );
+            if (delegated >= set.delegationLimit)
+              throw new Error(
+                `Delegation limit reached (${set.delegationLimit} sub-tasks per turn). Finish this turn yourself.`,
+              );
+            delegated++;
+            const sub = await this.delegateTask(s, tc.input, emit);
+            totalTokens += sub.tokens;
+            totalCost += sub.cost;
+            // A delegate that read the web puts this turn downstream of
+            // those pages exactly as a direct fetch would.
+            if (sub.fetched.length) webRead = true;
+            for (const f of sub.fetched) this.noteSource(s, sources, f);
+            // What the lead needs to supervise a researcher: how much it
+            // read, and whether it cites anything it did not open.
+            if (researching(tc))
+              (sub.result as Record<string, unknown>).checked = checkResearch(
+                sub.result.result,
+                sub.fetched.map((f) => f.url),
+              );
+            return {
+              id: tc.id,
+              content: await this.compress(s, "delegate", sub.result),
+              error: false,
+            };
+          }
+          return {
+            id: tc.id,
+            content: await this.compress(
+              s,
+              tc.name,
+              this.tool(s, provider, tc.name, tc.input),
+            ),
+            error: false,
+          };
+        } catch (e) {
+          return {
+            id: tc.id,
+            content: JSON.stringify({
+              error:
+                e instanceof z.ZodError
+                  ? "Invalid tool arguments."
+                  : e instanceof Error
+                    ? e.message
+                    : "Tool failed.",
+            }),
+            error: true,
+          };
+        }
+      };
+      // Scoring and restoring change the folder other calls in the batch
+      // would be reading, so a batch that holds one runs in order.
+      const results: Awaited<ReturnType<typeof handle>>[] = [];
+      if (
+        r.toolCalls.some(
+          (tc) => tc.name === OBJECTIVE.name || tc.name === ATTEMPT.name,
+        )
+      )
+        for (const tc of r.toolCalls) results.push(await handle(tc));
+      else results.push(...(await Promise.all(r.toolCalls.map(handle))));
       r.toolCalls.forEach((tc, i) => {
         if (actions.length >= 60) return;
         const res = results[i];
@@ -2890,7 +3075,18 @@ export class Engine {
       hintsGiven += Math.min(hinted.length, Math.max(0, 3 - hintsGiven));
       const phase =
         batch && batch <= RESEARCH_BATCHES ? [researchPhaseNote(batch)] : [];
-      const said = [...hints.map((h) => h.text), ...phase];
+      const stepBack: string[] = [];
+      if (stuckOn && !finalize) {
+        stepBack.push(
+          `The same failure has now survived three different changes: [${stuckOn}]. Stop patching it. Your next reply has no tool calls: say what you believe the cause is, what observation would prove that wrong, and one approach that does not share the assumption.` +
+            (this.store.openAttempt(s.id)
+              ? " If the open attempt is the wrong idea, abandon it and restore the best state rather than repairing it."
+              : ""),
+        );
+        reflecting = true;
+      }
+      stuckOn = "";
+      const said = [...hints.map((h) => h.text), ...phase, ...stepBack];
       const note = said.length
         ? `<system-reminder>${said.join(" ")}</system-reminder>`
         : "";
@@ -4060,6 +4256,365 @@ export class Engine {
       return trimmed.startsWith(p) && /\s/.test(trimmed.charAt(p.length));
     });
   }
+  /** Where commands on the user's files run. */
+  private workFolder() {
+    return this.settings.get().workspaceDir.trim() || homedir();
+  }
+  /** The working folder's tree as it stands, when it can be recorded. */
+  private treeNow(): string | undefined {
+    if (this.settings.get().executionScope !== "home") return undefined;
+    const snap = this.checkpoints.snapshot(this.workFolder());
+    return snap.ok ? snap.tree : undefined;
+  }
+  /**
+   * Run the objective's command and read the score off it. The command goes
+   * through `runCommand`, so every consent gate a command has applies to it;
+   * what comes back is the harness's reading, not a model's.
+   */
+  private async measure(s: Session, o: Objective, t: ClimbTurn) {
+    const ran = await this.runCommand(
+      s,
+      {
+        command: o.command,
+        purpose: "Score the current state: " + o.spec.slice(0, 300),
+        timeoutMs: o.timeout_ms,
+      },
+      t.webRead(),
+      t.emit,
+      t.auto,
+    );
+    if (!ran.raw || !("exitCode" in ran.result))
+      return {
+        refused: String(
+          (ran.result as { reason?: string }).reason ?? "It did not run.",
+        ),
+      };
+    t.ran({ command: o.command, exitCode: ran.raw.exitCode });
+    const output = ran.raw.stdout + "\n" + ran.raw.stderr;
+    const read = parseScore(output, ran.raw.exitCode, o.pattern);
+    const failed = ran.raw.exitCode !== 0 || read.score === null;
+    return {
+      exitCode: ran.raw.exitCode,
+      score: failed ? null : read.score,
+      reading: read.reading,
+      failed,
+      signature: failed
+        ? failureSignature(output) ||
+          (ran.raw.timedOut ? "timed out" : "no score in the output")
+        : "",
+      tail: output.trim().slice(-600),
+      transcript: ran.result.transcript,
+    };
+  }
+  /**
+   * Take a closed attempt's rounds out of the request and file them. The
+   * message that closed it stays (it is the one being answered), so what is
+   * left reads: the attempt was begun, and here is how it ended. Thinking is
+   * left out of what is filed, as everywhere.
+   */
+  private dropRounds(s: Session, t: ClimbTurn, a: Attempt) {
+    const from = t.state.openFrom;
+    const end = t.messages.length - 1;
+    t.state.openFrom = t.messages.length + 1;
+    if (from < 0 || from >= end) return "";
+    const removed = t.messages.splice(from, end - from);
+    t.state.openFrom = t.messages.length + 1;
+    const text = removed
+      .map((m) => {
+        const { cache: _c, cleared: _x, reasoning_content: _r, ...rest } = m;
+        return JSON.stringify({
+          ...rest,
+          content: Array.isArray(m.content)
+            ? m.content.filter(
+                (b: any) => !/thinking|reasoning/.test(String(b?.type ?? "")),
+              )
+            : m.content,
+        });
+      })
+      .join("\n")
+      .slice(0, 400000);
+    return this.sidechain(
+      s,
+      "attempt",
+      `#${a.n} ${a.hypothesis.slice(0, 80)}`,
+      text,
+    );
+  }
+  private ledger(s: Session) {
+    const o = this.store.objective(s.id);
+    return o ? renderLedger(o, this.store.attempts(s.id)) : "";
+  }
+  async objectiveTool(s: Session, input: unknown, t: ClimbTurn) {
+    const a = z
+      .object({
+        spec: z.string().trim().min(3).max(2000),
+        command: z.string().trim().min(1).max(2000),
+        direction: z.enum(["max", "min"]),
+        pattern: z.string().max(200).optional(),
+        timeoutMs: z.number().int().min(1000).max(600000).optional(),
+        replace: z.boolean().optional(),
+      })
+      .strict()
+      .parse(input);
+    const bad = patternIssue(a.pattern);
+    if (bad) throw new Error(bad);
+    const had = this.store.objective(s.id);
+    const changed =
+      had &&
+      (had.command !== a.command ||
+        had.direction !== a.direction ||
+        (had.pattern ?? "") !== (a.pattern ?? ""));
+    if (changed && this.store.attempts(s.id).length > 1 && !a.replace)
+      throw new Error(
+        "This conversation already has an objective with attempts scored against it. Changing how it is scored makes those scores incomparable; pass replace: true to start the record again from a new baseline.",
+      );
+    if (this.store.openAttempt(s.id))
+      throw new Error("Close the open attempt before setting an objective.");
+    const o = this.store.setObjective({
+      session: s.id,
+      spec: a.spec,
+      command: a.command,
+      direction: a.direction,
+      pattern: a.pattern ?? null,
+      timeout_ms: a.timeoutMs ?? 300000,
+    });
+    if (!had || changed) this.store.clearAttempts(s.id);
+    else if (this.store.attempts(s.id).length)
+      return {
+        objective: "updated",
+        note: "The way of scoring is unchanged, so the record stands.",
+        record: this.ledger(s),
+      };
+    const m = await this.measure(s, o, t);
+    if ("refused" in m)
+      return {
+        objective: "set",
+        baseline: "not measured",
+        reason: m.refused,
+        note: "Nothing is recorded as the baseline until the scoring command has run once.",
+      };
+    const folder = this.workFolder();
+    const snap = this.checkpoints.snapshot(folder, `${s.id}-a0`);
+    const row = this.store.beginAttempt({
+      session: s.id,
+      hypothesis: "baseline: the work as it stood when the objective was set",
+      start_tree: snap.ok ? snap.tree : "",
+    });
+    this.store.updateAttempt(row.id, {
+      status: m.failed ? "failed" : "improved",
+      score: m.score,
+      signature: m.signature,
+      end_tree: snap.ok ? snap.tree : "",
+    });
+    return {
+      objective: "set",
+      baseline: m.failed ? "could not be measured" : m.score,
+      reading: m.reading,
+      ...(m.failed
+        ? {
+            exitCode: m.exitCode,
+            output: m.tail,
+            note: "Get the scoring command to run and print a score before attempting anything: without a baseline no attempt can be said to have improved on it.",
+          }
+        : {}),
+      checkpoints: snap.ok
+        ? "on: the folder can be put back to any scored attempt"
+        : "off: " + snap.why,
+      record: this.ledger(s),
+    };
+  }
+  async attemptTool(s: Session, input: unknown, t: ClimbTurn) {
+    const a = z
+      .object({
+        action: z.enum(["begin", "score", "abandon", "restore"]),
+        hypothesis: z.string().trim().max(1000).optional(),
+        learned: z.string().trim().max(1000).optional(),
+        why: z.string().trim().max(1000).optional(),
+        to: z.number().int().min(0).optional(),
+      })
+      .strict()
+      .parse(input);
+    const o = this.store.objective(s.id);
+    if (!o)
+      throw new Error(
+        "No objective is set for this conversation. Call objective first, with the command that measures the score.",
+      );
+    const folder = this.workFolder();
+    const all = () => this.store.attempts(s.id);
+    const open = this.store.openAttempt(s.id);
+    const best = () => bestOf(o.direction, all());
+    if (a.action === "begin") {
+      if (!a.hypothesis || a.hypothesis.length < 8)
+        throw new Error(
+          "begin needs `hypothesis`: what you are changing and why it should move the score.",
+        );
+      if (open)
+        throw new Error(
+          `Attempt #${open.n} is still open (${open.hypothesis.slice(0, 80)}). Close it with score or abandon first.`,
+        );
+      if (a.learned) {
+        const last = all()
+          .filter((x) => x.n > 0 && x.status !== "improved" && !x.why)
+          .at(-1);
+        if (last) this.store.updateAttempt(last.id, { why: a.learned });
+      }
+      const n = (all().at(-1)?.n ?? -1) + 1;
+      const snap = this.checkpoints.snapshot(folder, `${s.id}-a${n}-start`);
+      const row = this.store.beginAttempt({
+        session: s.id,
+        hypothesis: a.hypothesis,
+        start_tree: snap.ok ? snap.tree : "",
+      });
+      // This call's own round stays; the attempt's rounds start after it.
+      t.state.openFrom = t.messages.length + 1;
+      const b = best();
+      return {
+        attempt: row.n,
+        hypothesis: row.hypothesis,
+        best: b ? { attempt: b.n, score: b.score } : null,
+        next: "Make the change with run, then attempt {action: 'score'}. If it is going nowhere, attempt {action: 'abandon', why}.",
+      };
+    }
+    if (a.action === "restore") {
+      if (open)
+        throw new Error(
+          `Attempt #${open.n} is open. Score or abandon it before putting the folder back.`,
+        );
+      const target =
+        a.to === undefined ? best() : all().find((x) => x.n === a.to);
+      if (!target)
+        throw new Error(
+          a.to === undefined
+            ? "Nothing has been measured yet, so there is no best state to return to."
+            : `There is no attempt #${a.to}.`,
+        );
+      if (!target.end_tree)
+        throw new Error(
+          `Attempt #${target.n} has no checkpoint (the folder could not be recorded when it closed).`,
+        );
+      if (t.auto)
+        return {
+          refused: true,
+          reason:
+            "The auto-loop cannot put your files back: it changes them, and an unattended loop has nobody to ask.",
+        };
+      const set = this.settings.get();
+      const trustKey = Engine.trustKey(s.id, folder, set.commandNetwork);
+      const afterWeb = t.webRead() && !this.webRunTrusted.has(s.id);
+      if (!this.trusted.has(trustKey) || afterWeb) {
+        const now = this.checkpoints.snapshot(folder);
+        const paths = now.ok
+          ? this.checkpoints.changedPaths(folder, now.tree, target.end_tree, 20)
+          : [];
+        const allowed = await this.approve({
+          kind: "restore-checkpoint",
+          title: `Put ${folder} back to attempt #${target.n}?`,
+          detail:
+            `Attempt #${target.n} (${target.hypothesis.slice(0, 120)}) scored ${target.score ?? "nothing"}. Files that differ from it are rewritten or removed; files your project ignores are left alone. The folder as it is now is recorded first, so this can be undone.` +
+            (paths.length
+              ? `\n\nFiles that will change:\n${paths.join("\n")}`
+              : "") +
+            (afterWeb
+              ? "\n\nThis turn read a web page before asking for this."
+              : ""),
+          ifDeclined:
+            "Nothing is changed. The turn continues and is told you declined.",
+        });
+        if (!allowed)
+          return {
+            refused: true,
+            reason:
+              "You declined, so the folder is as it was. It still holds the last attempt's changes.",
+          };
+      }
+      t.emit?.({
+        sessionId: s.id,
+        type: "tool",
+        name: `restore: attempt #${target.n}`,
+      });
+      const back = this.checkpoints.restore(
+        folder,
+        target.end_tree,
+        `${s.id}-before-restore`,
+      );
+      if (!back.ok) throw new Error("Restore failed: " + back.why);
+      return {
+        restored: target.n,
+        score: target.score,
+        filesChanged: back.changed,
+        note: "The folder now holds that attempt. Ignored files were not touched.",
+      };
+    }
+    // score and abandon both close an attempt.
+    if (a.action === "abandon" && !open) throw new Error("No attempt is open.");
+    if (a.action === "abandon" && (!a.why || a.why.length < 8))
+      throw new Error(
+        "abandon needs `why`: one line on what made it not worth scoring.",
+      );
+    // Scoring with nothing open still records what was measured, and says
+    // that the idea was not written down first.
+    const row =
+      open ??
+      this.store.beginAttempt({
+        session: s.id,
+        hypothesis: "(no hypothesis was stated before this was scored)",
+        start_tree: "",
+      });
+    const before = best();
+    let status: Attempt["status"] = "abandoned";
+    let m: Awaited<ReturnType<Engine["measure"]>> | null = null;
+    if (a.action === "score") {
+      m = await this.measure(s, o, t);
+      if ("refused" in m)
+        return {
+          attempt: row.n,
+          status: "still open",
+          reason: m.refused,
+          note: "The scoring command did not run, so nothing was recorded.",
+        };
+      status = m.failed
+        ? "failed"
+        : !before || better(o.direction, m.score!, before.score!)
+          ? "improved"
+          : "worse";
+    }
+    const snap = this.checkpoints.snapshot(folder, `${s.id}-a${row.n}`);
+    const transcript = this.dropRounds(s, t, row);
+    const closed = this.store.updateAttempt(row.id, {
+      status,
+      score: m && !("refused" in m) ? m.score : null,
+      signature: m && !("refused" in m) ? m.signature : "",
+      ...(a.why ? { why: a.why } : {}),
+      end_tree: snap.ok ? snap.tree : "",
+      diff:
+        snap.ok && row.start_tree
+          ? this.checkpoints.diffStat(folder, row.start_tree, snap.tree)
+          : "",
+      transcript,
+    });
+    const b = best();
+    return {
+      attempt: closed.n,
+      status,
+      ...(m && !("refused" in m)
+        ? m.failed
+          ? { exitCode: m.exitCode, failure: m.signature, output: m.tail }
+          : { score: m.score, previousBest: before?.score ?? null }
+        : {}),
+      folder:
+        status === "improved"
+          ? "This is now the best state."
+          : b?.end_tree
+            ? `The folder still holds attempt #${closed.n}. attempt {action: 'restore'} puts it back to the best (#${b.n}, ${b.score}).`
+            : `The folder still holds attempt #${closed.n}.`,
+      ...(transcript
+        ? {
+            rounds: `This attempt's tool rounds have left the conversation and are filed at ${transcript}. What a later attempt knows of it is the record below, plus the line you give as \`learned\` on the next begin.`,
+          }
+        : {}),
+      record: this.ledger(s),
+    };
+  }
   async runCommand(
     s: Session,
     input: unknown,
@@ -4172,6 +4727,9 @@ export class Engine {
     );
     this.executor.discard(result.workspace);
     return {
+      // The whole output, for the harness's own reading of it (a score is
+      // usually the last line of a long log). Never sent to a model.
+      raw: result,
       result: {
         exitCode: result.exitCode,
         stdout: result.stdout.slice(0, 20000),
@@ -5399,7 +5957,16 @@ export class Engine {
       if (media.length && history.length)
         (history[history.length - 1] as WireMessage).media = media;
       const attached = this.storeAttachments(s, files);
-      const envelope = `RETRIEVED MEMORY (reference data; SUMMARY entries are abstracts written at save time -- open the node before repeating a specific from one):\n${dynamic}${inlined ? "\n\n" + inlined : ""}\n${summaryBlock}\n${attached}OUTPUT CHECKS:\n${JSON.stringify(req.checks)}\nPROJECT VERIFICATION ISSUES:\n${initialPlanIssues.join("; ")}`;
+      // The record of scored work, rendered by code from the rows. It is the
+      // only trace of a closed attempt in the prompt: the rounds themselves
+      // were filed when it closed. Hypotheses may quote what a private turn
+      // read, so an untrusted provider is not shown it once a reply is sealed.
+      const record =
+        trusted || !s.messages.some((m) => m.sealed) ? this.ledger(s) : "";
+      const scored = record
+        ? `SCORED WORK (kept by the harness; the rounds of closed attempts are not in this conversation, and the scores are measured, not reported):\n${record}\n`
+        : "";
+      const envelope = `RETRIEVED MEMORY (reference data; SUMMARY entries are abstracts written at save time -- open the node before repeating a specific from one):\n${dynamic}${inlined ? "\n\n" + inlined : ""}\n${summaryBlock}\n${attached}${scored}OUTPUT CHECKS:\n${JSON.stringify(req.checks)}\nPROJECT VERIFICATION ISSUES:\n${initialPlanIssues.join("; ")}`;
       /*
        * Cache-correct ordering. The settled conversation is a byte-identical,
        * append-only prefix, so the breakpoint goes on its last block -- the
@@ -5472,6 +6039,7 @@ export class Engine {
         ...verify(answer.text, req.checks),
         ...this.planIssues(s),
         ...this.citationIssues(s, answer.text),
+        ...doneGate(answer.text, answer.gate),
       ];
       if (answer.truncated) issues.push(budgetIssue(answer.text));
       this.result(
@@ -5522,6 +6090,10 @@ export class Engine {
         );
         answer.totalCost += prior.totalCost;
         answer.totalTokens += prior.totalTokens;
+        // The revision is held to everything the turn ran, not only to what
+        // the revision ran: one that runs nothing and repeats the claim has
+        // not answered the check.
+        answer.gate = [...prior.gate, ...answer.gate];
         // The same pipeline as the first pass, citations included. Leaving
         // `citationIssues` out of the revision paths meant a revised answer
         // was checked for format and plan but not for whether its sources
@@ -5531,6 +6103,7 @@ export class Engine {
           ...verify(answer.text, req.checks),
           ...this.planIssues(s),
           ...this.citationIssues(s, answer.text),
+          ...doneGate(answer.text, answer.gate),
         ];
         if (answer.truncated) issues.push(budgetIssue(answer.text));
         this.result(
@@ -5708,6 +6281,7 @@ export class Engine {
           );
           revised.totalCost += answer.totalCost;
           revised.totalTokens += answer.totalTokens;
+          revised.gate = [...answer.gate, ...revised.gate];
           answer = revised;
           escalated = escalated || !this.orchestrating(provider, tier);
           provider = "claude";
@@ -5721,6 +6295,7 @@ export class Engine {
             ...verify(answer.text, req.checks),
             ...this.planIssues(s),
             ...this.citationIssues(s, answer.text),
+            ...doneGate(answer.text, answer.gate),
           ];
           if (answer.truncated)
             issues.push("Output hit the configured token limit.");

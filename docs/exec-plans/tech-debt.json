@@ -181,6 +181,34 @@
       "domain": "Deep research",
       "debt": "The batch path has never run for real. On the one research question run live on 2026-12-02 the lead read the two pages itself and sent no researchers, so counted batches, the `checked` line, the supervisor note and the refusal of a third batch are tested with scripted models only. The same question scored 0.94 from the rubric judge on the quick tier ($0.39, 73 s) and 0.92 with deep research ($0.53, 81 s): one sample each, so no difference is shown. Two further deep runs did not finish within nine minutes and were stopped before a trace existed, so the cause is unknown. No search key is stored, so a researcher could only fetch addresses it already knew. The citation pass appends its own Sources section even when the lead wrote one",
       "settle": "Store a search key; run `npm run eval -- --suite=research --live --trace` on all four questions for `quick` and `deep`, three times each; keep deep research as it is only if the judge's mean is higher by more than its spread"
+    },
+    {
+      "n": 31,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "Scored work has never been run by a real model: `objective`, `attempt`, the dropped rounds and the step back are held by scripted turns only",
+      "settle": "One live climb on a scratch folder with a keyed Claude turn, and the climb suite in `evals/` run once"
+    },
+    {
+      "n": 32,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "The done-gate decides that an answer claims success, or admits it was not verified, by matching words; it will miss some claims and stop some honest answers once",
+      "settle": "Count false stops and misses over the climb suite's transcripts, then tighten or replace the match"
+    },
+    {
+      "n": 33,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "A checkpoint records a nested git repository inside the working folder as a link, not its files, so a restore does not revert it",
+      "settle": "Detect nested `.git` directories at snapshot and say so in the result, or record their files"
+    },
+    {
+      "n": 34,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "The shadow checkpoint store under the data folder is never pruned",
+      "settle": "Drop refs of deleted conversations and run `git gc` on a schedule"
     }
   ],
   "closed": [

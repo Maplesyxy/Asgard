@@ -1,18 +1,22 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
+  Attempt,
   CallRecord,
   ContextEntry,
   Dashboard,
   Gap,
   GapKind,
   GapStatus,
+  HYPOTHESIS_CHARS,
   Message,
   NodeSummary,
   NodeWrite,
+  Objective,
   Path,
   Proposal,
   Session,
+  SPEC_CHARS,
   TreeNode,
   WriteNode,
 } from "../shared/types";
@@ -40,6 +44,8 @@ export class Store {
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
   CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
+  CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,UNIQUE(session,n));
   PRAGMA user_version = 2;`);
     this.migrate();
     if (!this.get("/")) {
@@ -415,6 +421,8 @@ export class Store {
       for (const n of doomed)
         this.db.prepare("DELETE FROM nodes WHERE id=?").run(n.id);
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
+      this.db.prepare("DELETE FROM objectives WHERE session=?").run(id);
+      this.db.prepare("DELETE FROM attempts WHERE session=?").run(id);
     })();
   }
   saveSession(s: Session) {
@@ -564,6 +572,117 @@ export class Store {
       .prepare("SELECT count(*) n FROM gaps WHERE run_at>=?")
       .get(start.toISOString()) as { n: number };
     return r.n;
+  }
+  // ---- scored work: one objective per conversation, and its attempts ------
+  /**
+   * Strict fields, capped on the way in. The caps are what keep this a
+   * record: a field with no limit becomes the essay a markdown file would
+   * have been.
+   */
+  setObjective(o: Omit<Objective, "created_at">) {
+    const row: Objective = {
+      ...o,
+      spec: o.spec.trim().slice(0, SPEC_CHARS),
+      command: o.command.trim().slice(0, 2000),
+      pattern: o.pattern ? o.pattern.slice(0, 200) : null,
+      created_at: now(),
+    };
+    this.db
+      .prepare(
+        "INSERT INTO objectives VALUES(@session,@spec,@command,@direction,@pattern,@timeout_ms,@created_at) ON CONFLICT(session) DO UPDATE SET spec=@spec,command=@command,direction=@direction,pattern=@pattern,timeout_ms=@timeout_ms,created_at=@created_at",
+      )
+      .run(row);
+    return row;
+  }
+  objective(session: string) {
+    return this.db
+      .prepare("SELECT * FROM objectives WHERE session=?")
+      .get(session) as Objective | undefined;
+  }
+  /** Drop a conversation's attempts: a new way of scoring makes them incomparable. */
+  clearAttempts(session: string) {
+    this.db.prepare("DELETE FROM attempts WHERE session=?").run(session);
+  }
+  attempts(session: string) {
+    return this.db
+      .prepare("SELECT * FROM attempts WHERE session=? ORDER BY n")
+      .all(session) as Attempt[];
+  }
+  openAttempt(session: string) {
+    return this.db
+      .prepare("SELECT * FROM attempts WHERE session=? AND status='running'")
+      .get(session) as Attempt | undefined;
+  }
+  /** Start an attempt. One may be open per conversation. */
+  beginAttempt(a: { session: string; hypothesis: string; start_tree: string }) {
+    if (this.openAttempt(a.session))
+      throw new Error("An attempt is already open in this conversation.");
+    const last = this.db
+      .prepare("SELECT max(n) n FROM attempts WHERE session=?")
+      .get(a.session) as { n: number | null };
+    const row: Attempt = {
+      id: randomUUID(),
+      session: a.session,
+      n: last.n === null ? 0 : last.n + 1,
+      hypothesis: a.hypothesis
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, HYPOTHESIS_CHARS),
+      status: "running",
+      score: null,
+      signature: "",
+      why: "",
+      start_tree: a.start_tree,
+      end_tree: "",
+      diff: "",
+      transcript: "",
+      created_at: now(),
+      closed_at: null,
+    };
+    this.db
+      .prepare(
+        "INSERT INTO attempts VALUES(@id,@session,@n,@hypothesis,@status,@score,@signature,@why,@start_tree,@end_tree,@diff,@transcript,@created_at,@closed_at)",
+      )
+      .run(row);
+    return row;
+  }
+  updateAttempt(
+    id: string,
+    patch: Partial<
+      Pick<
+        Attempt,
+        | "status"
+        | "score"
+        | "signature"
+        | "why"
+        | "end_tree"
+        | "diff"
+        | "transcript"
+      >
+    >,
+  ) {
+    const current = this.db
+      .prepare("SELECT * FROM attempts WHERE id=?")
+      .get(id) as Attempt | undefined;
+    if (!current) throw new Error("Attempt no longer exists.");
+    const next: Attempt = {
+      ...current,
+      ...patch,
+      signature: (patch.signature ?? current.signature).slice(0, 160),
+      why: (patch.why ?? current.why)
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, HYPOTHESIS_CHARS),
+      diff: (patch.diff ?? current.diff).slice(0, 120),
+    };
+    if (current.status === "running" && next.status !== "running")
+      next.closed_at = now();
+    this.db
+      .prepare(
+        "UPDATE attempts SET status=@status,score=@score,signature=@signature,why=@why,end_tree=@end_tree,diff=@diff,transcript=@transcript,closed_at=@closed_at WHERE id=@id",
+      )
+      .run(next);
+    return next;
   }
   propose(action: string, payload: unknown) {
     const id = randomUUID();

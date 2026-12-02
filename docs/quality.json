@@ -101,6 +101,12 @@
       "grade": "B",
       "evidence": "`npm run dist` produced `Asgard-2026.12.1-arm64.dmg` on 2026-12-01; smoke boot passes",
       "holds": "Unsigned and not notarized; no check that an installed build is not older than the data it opens beyond the message added 2026-12-01"
+    },
+    {
+      "name": "Scored work",
+      "grade": "C",
+      "evidence": "~29 test titles: checkpoints against real git, attempts and the done-gate end to end with real commands in a scratch folder",
+      "holds": "Never run by a real model on a real objective; the done-gate's reading of a claim is a word match (tracked)"
     }
   ],
   "layers": [
@@ -148,6 +154,10 @@
     }
   ],
   "trend": [
+    {
+      "date": "2026-12-02",
+      "change": "Scored work added for hill climbing: objectives and attempts as SQLite rows, shadow-git checkpoints with restore, a rendered record in place of raw attempt rounds, a done-gate on claims of success and a forced step back on a failure that survives three changes. New domain at C: tested, never live."
+    },
     {
       "date": "2026-12-02",
       "change": "Deep research rebuilt after Anthropic's research system (Claude lead, quick-tier researchers in counted batches, supervisor check, citation pass); rules are recalled by subject instead of loaded into every chat; docs restructured (rules as bullets, front matter, generated index and tables, skills). No grade moved: one live research question ran, with no researchers sent."
