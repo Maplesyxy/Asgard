@@ -13,3 +13,4 @@ import "./store.test";
 import "./project.test";
 import "./rules-scope.test";
 import "./research.test";
+import "./docs.test";

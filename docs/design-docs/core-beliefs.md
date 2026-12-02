@@ -1,3 +1,10 @@
+---
+description: The principles the rules come from
+covers: []
+tests: n/a
+live: n/a
+reviewed: 2026-12-01
+---
 # Core beliefs
 
 The principles behind the rules. Each one was arrived at by getting it wrong first; the design doc named beside it has the story. When two of them pull against each other in a change, say so in the plan rather than quietly choosing.
@@ -6,8 +13,8 @@ The principles behind the rules. Each one was arrived at by getting it wrong fir
 
 1. **What an agent cannot read does not exist.** A decision made in a chat, in someone's head or in an old conversation is lost to the next agent that works here. If it matters, it is written in `docs/` and committed. Plans, decisions and known debt live beside the code for the same reason.
 2. **`AGENTS.md` is a map, not a manual.** It is loaded into every context, so every line in it costs every task. It points; the docs explain. One enormous instruction file crowds out the task and rots without anyone noticing.
-3. **A rule that matters is enforced by a test.** Prose drifts and is skimmed. The guarantee that the sandbox denies the network is the test that tries to reach it, not the paragraph that says it does. The same goes for this knowledge base: the tests check its links and its index.
-4. **Record the failure, not only the fix.** Most of the design docs are an account of the first design and why it did not hold. That is the part that stops the next agent rebuilding it.
+3. **A rule that matters is enforced by a test.** Prose drifts and is skimmed. The guarantee that the sandbox denies the network is the test that tries to reach it, not the paragraph that says it does. The same goes for this knowledge base: the tests check its links, the shape of each design doc, that every test a rule names exists, and that the index, the debt tracker and the quality score match the data they are written from.
+4. **Record the failure, not only the fix.** Each design doc links to a history file: the first design and why it did not hold. That is the part that stops the next agent rebuilding it. It is kept out of the doc itself so the rules and the mechanism can be read without it.
 
 ## About the harness
 

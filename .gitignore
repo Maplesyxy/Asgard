@@ -4,3 +4,5 @@ work/
 outputs/installer/
 *.sqlite*
 .DS_Store
+.claude/*
+!.claude/skills/

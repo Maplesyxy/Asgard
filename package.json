@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && node scripts/build.mjs && vite build",
     "test": "node scripts/test.mjs",
     "test:ui": "node scripts/ui-test.mjs",
+    "docs": "node scripts/docs.mjs",
     "dist": "npm run build && electron-builder --mac dmg --arm64",
     "postinstall": "node scripts/native.mjs",
     "smoke": "npm run build && electron . --smoke-test",

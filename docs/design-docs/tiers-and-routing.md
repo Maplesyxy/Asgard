@@ -1,34 +1,61 @@
+---
+description: Deep/quick/worker, self-triage, latency; one loop and the advisor mesh removed 2026-12-01
+covers: [src/main/engine.ts, src/main/providers.ts]
+tests: yes
+live: evals 2026-10-30 and 2026-10-31; mesh 2026-10-31
+reviewed: 2026-12-01
+---
 # Tiers and routing
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`route`, `answer`, `orchestrating`), src/main/providers.ts (`modelFor`, `priceFor`, the Anthropic transport).
+Code: src/main/engine.ts (`route`, `answer`, `orchestrating`), src/main/providers.ts (`modelFor`, `priceFor`, the Anthropic transport).
 
-## Tiers
+## Rules
 
-Claude is built in and runs at three tiers, all Anthropic, all configurable in Settings: `deep` (`anthropicModel`, the orchestrator — Fable 5.1 by default: it thinks and decides), `quick` (`anthropicQuickModel`, ordinary turns — Sonnet 5) and `worker` (`anthropicWorkerModel`, delegated sub-tasks, digests and compaction — Opus 5). Flipping Deep research on, or the quick tier calling `escalate`, is what moves a turn from Sonnet to Fable. Opus never orchestrates, it only does the bulk work the orchestrator hands down. `ModelRequest.tier` selects the model id and the price table; `modelFor`/`priceFor` are the only places that mapping lives. A config still holding a previous release's orchestrator default (`RETIRED_DEFAULTS`, compared by value so price tables count too) is moved to the current one on read; the worker is never migrated, because a stored Haiku worker is cheaper than the Opus default and may be a choice, and any model or price the user typed is kept.
+- An ordinary turn is one quick-tier call, with no classifier. Test: "an ordinary turn is one quick-tier call, with no classifier".
+- Deep research and high stakes run on the orchestrator. Tests: "deep research runs the orchestrator tier and offers delegation", "a high-stakes turn uses the orchestrator even without deep research".
+- The quick tier may hand a turn up once, before doing the work. Test: "the quick tier can hand a hard turn to the orchestrator before starting it".
+- A failed check escalates to Claude's orchestrator, never to another vendor. Test: "a failed check escalates the quick tier to the orchestrator, never to DeepSeek".
+- A refusal is final. Test: "a refusal is final whatever its category: no retry on another tier".
+- Each tier is priced from its own table. Test: "each tier is priced from its own table".
+- A stored model or price the user chose is never migrated. Test: "the Opus orchestrator default moves to Fable, worker and chosen models stay".
+- Do not bring back one loop or the advisor mesh without a measurement that says to. (no test)
 
-Fable 5.1 and Opus 5 can decline a request (`stop_reason: "refusal"`). The Anthropic transport turns that into a notice in `ModelReply.text` and sets `ModelReply.refused`; the engine logs it as `refused` and neither raises the budget, escalates to `deep`, nor convenes a review for it, because every one of those would re-ask the same question. Fable 5.1 binds replayed thinking blocks to the conversation that produced them: the system prompt, the tool list and every earlier message must be byte-identical to when the block was produced, or (on accounts created from 2026-08-31) the request is a 400. The stored transcript holds text only, so the only replayed blocks are this turn's. The tool loop keeps its tool list fixed (the spend ceiling switches to `tool_choice: none` rather than dropping tools) but `clearStaleResults` still edits earlier results in place, so every Claude request sends `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` under the `thinking-binding-controls-2026-08-01` beta (`BETAS` in providers.ts): a mismatch drops that turn's earlier thinking instead of failing the request. The append-only fix is server-side context editing (see Context and caching).
+## How it works
 
-`Engine.route` is synchronous: an ordinary turn goes straight to `quick`, and `deepResearch` or `highStakes` goes to `deep`. The complexity classifier is the quick tier itself: a quick-tier Claude turn is offered the `escalate` tool and told (`QUICK_NOTE`) to decide once, at the start, whether the task needs the stronger model; the engine intercepts that call before any tool runs and re-runs the turn on the orchestrator (`deep`) from the same context, with the quick call's cost folded in. A separate classifier call would cost a call on every turn to make the same judgement with less context. A failed deterministic check escalates to `deep` regardless of where the answer came from. ChatGPT, Gemini and DeepSeek are reachable only when the user picks them in the composer; a chat the user locked ignores that choice and stays on Claude. A private node in context no longer overrides the choice -- it is withheld from whoever serves the turn instead.
+### Tiers
 
-## The loop
+Claude is built in and runs at three tiers, all Anthropic, all configurable in Settings: `deep` (`anthropicModel`, the orchestrator — Fable 5.1 by default: it thinks and decides), `quick` (`anthropicQuickModel`, ordinary turns — Sonnet 5) and `worker` (`anthropicWorkerModel`, delegated sub-tasks, digests and compaction — Opus 5). Flipping Deep research on, or the quick tier calling `escalate`, is what moves a turn from Sonnet to Fable. Opus never orchestrates, it only does the bulk work the orchestrator hands down. `ModelRequest.tier` selects the model id and the price table; `modelFor`/`priceFor` are the only places that mapping lives.
 
-A turn is one context from plan to answer on whichever tier serves it. The tool loop is bounded by `toolRounds` and `turnBudget` (a spend ceiling per turn: when reached, the next call offers no tools and carries a `<system-reminder>` to answer from what it has). The system prompt tells the model to write its plan in its text on the first turn and revise it as results arrive, and to batch independent tool calls (they run in parallel). A quick-tier turn that fails a deterministic check escalates to `deep`, which the eval saw work (Sonnet failed a JSON contract once; Fable took the turn over and passed). A review that fails is revised on `deep`.
+A config still holding a previous release's orchestrator default (`RETIRED_DEFAULTS`, compared by value so price tables count too) is moved to the current one on read; the worker is never migrated, because a stored Haiku worker is cheaper than the Opus default and may be a choice, and any model or price the user typed is kept.
+
+Fable 5.1 and Opus 5 can decline a request (`stop_reason: "refusal"`). The Anthropic transport turns that into a notice in `ModelReply.text` and sets `ModelReply.refused`; the engine logs it as `refused` and neither raises the budget, escalates to `deep`, nor convenes a review for it, because every one of those would re-ask the same question. The stored transcript holds text only, so the only replayed blocks are this turn's. The append-only fix is server-side context editing (see Context and caching).
+
+`Engine.route` is synchronous: an ordinary turn goes straight to `quick`, and `deepResearch` or `highStakes` goes to `deep`. The complexity classifier is the quick tier itself: a quick-tier Claude turn is offered the `escalate` tool and told (`QUICK_NOTE`) to decide once, at the start, whether the task needs the stronger model; the engine intercepts that call before any tool runs and re-runs the turn on the orchestrator (`deep`) from the same context, with the quick call's cost folded in. A separate classifier call would cost a call on every turn to make the same judgement with less context.
+
+A failed deterministic check escalates to `deep` regardless of where the answer came from. ChatGPT, Gemini and DeepSeek are reachable only when the user picks them in the composer; a chat the user locked ignores that choice and stays on Claude. A private node in context no longer overrides the choice -- it is withheld from whoever serves the turn instead.
+
+### The loop
+
+A turn is one context from plan to answer on whichever tier serves it. The tool loop is bounded by `toolRounds` and `turnBudget` (a spend ceiling per turn: when reached, the next call offers no tools and carries a `<system-reminder>` to answer from what it has). The system prompt tells the model to write its plan in its text on the first turn and revise it as results arrive, and to batch independent tool calls (they run in parallel). A quick-tier turn that fails a deterministic check escalates to `deep`, which the eval saw work (Sonnet failed a JSON contract once; Fable took the turn over and passed).
+
+A review that fails is revised on `deep`.
 
 Delegated and consulted models are folded into that loop rather than kept as separate agents with hidden state: a `delegate` or `consult` request carries `orchestratorReasoning` (the orchestrator's thinking so far this turn, `Engine.reasoningSoFar`, last 2500 chars) and the sub-model's own reasoning comes back in the result alongside its answer. Both briefs tell the sub-model to engage with that reasoning. Reasoning is still never persisted: `turnThoughts` lives in memory for the turn only.
 
 Cache hygiene, per Anthropic's guidance: static first (system block: ASTRO, the skills index, the approved rules; then tools), dynamic last (the memory envelope is a `<system-reminder>` user message after the settled history), breakpoints on the system block, the last tool, the last settled message and one rolling breakpoint inside the tool loop. Web tools are offered whenever the session allows them and refused at dispatch on a turn that is handling private memory, so availability changes do not rewrite the cached prefix.
 
-## Removed: one loop and the advisor mesh
+### Removed: one loop and the advisor mesh
 
-Both were settings until 2026-12-01 and both were removed because the measurements never justified them. They are recorded here so they are not built again without new evidence.
+They are recorded here so they are not built again without new evidence.
 
-- **One loop** (`singleLoop`) sent every ordinary turn to the deep tier so the model, the cache and the tool list never changed mid-conversation. Over 23 eval tasks x 3 runs (2026-10-31) the deep tier matched the quick tier on every task at 7x the cost. It was turned off by default that day and nobody had a reason to turn it back on.
-- **Advisor mesh** (`advisorMesh`) ran the loop on the worker model with the deep model attached through Anthropic's advisor tool (`advisor_20260301`, beta `advisor-tool-2026-03-01`). Exercised live on 2026-10-31 over three passes of the v2 eval: the request shape, pause continuation and advisor billing all held, Opus asked the advisor on 3 of 36 tasks, and nothing it did beat the quick tier, at 12x the cost. It also produced one deterministic refusal: an advised memory-update turn was declined 3/3 as `reasoning_extraction` while the same turn passed 36/36 unadvised.
+What is left of them: `RETIRED_KEYS` drops both keys from a config an older build wrote, so the strict schema does not report it as a newer build's settings; and the transport still continues a `pause_turn` up to `PAUSE_HOPS` times, replaying the paused content unchanged and joining the pieces into one assistant message, because any server-side tool can pause a turn. A refusal is final in every category.
 
-What is left of them: `RETIRED_KEYS` drops both keys from a config an older build wrote, so the strict schema does not report it as a newer build's settings; and the transport still continues a `pause_turn` up to `PAUSE_HOPS` times, replaying the paused content unchanged and joining the pieces into one assistant message, because any server-side tool can pause a turn. A refusal is final in every category. The details of both experiments are in [the mesh plan](../exec-plans/completed/2026-10-31-advisor-mesh-live.md) and [quick by default](../exec-plans/completed/2026-10-31-quick-by-default.md).
-
-## Latency
+### Latency
 
 Output volume _is_ latency. Measured over this project's own call history, generation runs at 68.5 tokens/second with r=0.998 against wall-clock, so a 12,000-token reply is three minutes and a 32,000-token ceiling is a potential eight. Effort, history size and thinking depth are second-order next to how much the model writes; the brevity instruction in `ASTRO` and `hardMaxTokens` are the levers that matter, and the budget retry in `Engine.answer` is what makes a modest ceiling safe. Do not raise the ceiling to fix an empty answer -- that trade was made once and produced eight-minute turns.
 
 Thinking tokens count as output and are generated before any visible text, so a reply that thinks for 6,000 tokens shows nothing for eighty seconds. `display: "summarized"` is what makes that visible; it does not make it shorter.
+
+## History
+
+- [Dated findings, measurements and what was tried](../exec-plans/completed/2026-12-02-tiers-and-routing-history.md), moved out of this doc on 2026-12-02.

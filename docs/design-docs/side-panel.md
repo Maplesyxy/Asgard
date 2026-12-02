@@ -1,12 +1,30 @@
+---
+description: Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download
+covers: [src/renderer/main.tsx, src/renderer/style.css, src/main/index.ts]
+tests: no
+live: built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out
+reviewed: 2026-12-01
+---
 # Side panel
 
-Verification status and last review: see [index.md](index.md). Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `SavedNotes`, `fences`), src/renderer/style.css, src/main/index.ts (the `saveText` and `popOut` handlers).
+Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `SavedNotes`, `fences`), src/renderer/style.css, src/main/index.ts (the `saveText` and `popOut` handlers).
 
-## What it is
+## Rules
+
+- A page or drawing is previewed in a frame with an empty sandbox, so nothing in it runs. Test: `npm run test:ui`, the split-view check.
+- The pop-out window runs no scripts and loads nothing from the network. (no test)
+- Download writes one file, to the place the user picks in the system dialog. (no test)
+- Each conversation keeps its own open items and its own active one. Test: `npm run test:ui`, the rail check.
+- Versions are offered only for a block that names its own file. Test: `npm run test:ui`, the version slider check.
+- A block opened while it is being written keeps one tab when the reply ends. (no test: no streamed reply is driven)
+
+## How it works
+
+### What it is
 
 Something a reply made that is worth looking at on its own opens beside the conversation: a code block of `ARTIFACT_LINES` lines or more, any HTML, SVG or Markdown block, and a note the reply saved to memory. Each conversation keeps its own open items, so switching chats switches the panel and coming back finds it as it was.
 
-The look and behaviour were chosen by the user on 2026-12-01 from a swipe deck of live demos, one decision per card. What was picked, and what it replaced:
+What was picked, and what it replaced:
 
 | Decision | Picked | Not picked |
 | --- | --- | --- |
@@ -21,7 +39,7 @@ The look and behaviour were chosen by the user on 2026-12-01 from a swipe deck o
 | Hiding | Gone, with a Reopen button | A strip of icons on the edge |
 | The one thing only Asgard does | The panel opens itself while a long block is being written | A line from the panel back to its reply |
 
-## How the parts work
+### How the parts work
 
 **Cards.** `CodeBlock` shows a short block as code with a Copy button, and anything worth a panel as a card. A page or drawing is pictured in a frame with an empty sandbox; code is pictured as its first lines.
 
@@ -31,6 +49,10 @@ The look and behaviour were chosen by the user on 2026-12-01 from a swipe deck o
 
 **Model output stays untrusted.** The preview frame has an empty sandbox: no scripts, forms or navigation. The pop-out window is held to the same: scripts are off, there is no preload, navigation and new windows are refused, and it runs in a session of its own that cancels every request that is not the page itself, so a page cannot fetch anything. Download writes one file, to the place the user picks in the system's save dialog; the page never names a path.
 
-## What is not verified
+### What is not verified
 
-Driven in the built app on a scratch profile on 2026-12-01: cards, the rail, the version slider, the divider, notes, resizing with its catches, the More menu, hiding and reopening, and that a script in a previewed page does not run. Not driven: the panel opening itself during a real streamed reply, Download through the system dialog, and the pop-out window. Since 2026-12-02 the driven parts are asserted on every `npm run test:ui` (see [interface tests](interface-tests.md)); the three not driven are still not.
+Not driven: the panel opening itself during a real streamed reply, Download through the system dialog, and the pop-out window.
+
+## History
+
+- [Dated findings, measurements and what was tried](../exec-plans/completed/2026-12-02-side-panel-history.md), moved out of this doc on 2026-12-02.

@@ -46,8 +46,8 @@ Rules that keep them useful:
 - **Update it as you go, not at the end.** The decision log is written when the decision is made. A plan reconstructed afterwards leaves out the dead ends, which are the valuable part.
 - **A step is ticked only with its evidence beside it.** "Done" without how it was checked is not done.
 - **Finish by moving it.** When the work is complete and verified, set the status line and move the file to [`exec-plans/completed/`](exec-plans/completed/). If it was dropped, say why and move it there too, marked abandoned.
-- **Carry what is left into the [tech-debt tracker](exec-plans/tech-debt-tracker.md)**, so open items are in one place rather than scattered at the bottom of old plans.
-- **Change the design doc in the same commit as the behaviour.** A plan says what was done; the design doc says how the thing works now.
+- **Carry what is left into the [tech-debt tracker](exec-plans/tech-debt-tracker.md)** (an entry in `docs/exec-plans/tech-debt.json`, then `npm run docs`), so open items are in one place rather than scattered at the bottom of old plans.
+- **Change the design doc in the same commit as the behaviour.** A plan says what was done; the design doc says how the thing works now, in three sections: Rules, How it works, History. A dated finding or a measurement goes in the doc's history file under `exec-plans/completed/`, not in the doc.
 
 ## What is here
 

@@ -1,17 +1,24 @@
+---
+description: A Claude lead, counted batches of quick-tier researchers, the supervisor check, the citation pass, the rubric judge
+covers: [src/main/engine.ts, evals/run.ts, evals/tasks-research.ts]
+tests: yes
+live: one research question end to end on 2026-12-02 (lead on the deep model, researchers on the quick model, sources attached)
+reviewed: 2026-12-02
+---
 # Deep research
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`route`, `availableRoles`, `roleModel`, `saveResearchPlan`, `checkResearch`, `researchPhaseNote`, `applyCitations`), evals/run.ts (`judge`, `parseJudge`), evals/tasks-research.ts.
+Code: src/main/engine.ts (`route`, `availableRoles`, `roleModel`, `saveResearchPlan`, `checkResearch`, `researchPhaseNote`, `applyCitations`), evals/run.ts (`judge`, `parseJudge`), evals/tasks-research.ts.
 
 ## Rules
 
-- Deep research is always led by Claude on the deep tier, whatever provider is picked. With no Anthropic key the turn fails with what to do, before any call. (test: "deep research with another provider picked is still led by Claude")
-- The picked provider is seated as one more researcher (`GUEST_ROLE`) for that turn only.
-- A researcher on Claude runs on the quick-tier model unless its role names a model. The lead judges what it brings back.
-- A turn may send `RESEARCH_BATCHES` batches of researchers. A further batch is refused before anything is spent on it. (test: "a deep research turn runs in counted batches")
-- The plan is saved by code, not by a call: the lead's words before its first batch and the briefs it sent, at the session's `research-plan` node.
-- Every researcher's result reaches the lead with a `checked` line written by code: pages opened, addresses cited, addresses cited but never opened, and whether the result is thin.
-- The citation pass may add markers and a Sources section and nothing else. `applyCitations` sets it aside if a word of the answer changed, if a listed source was not read, or if nothing was marked. (test: "a citation pass that rewords the answer")
-- The rubric judge is reported beside the mechanical pass rate, never instead of it. A malformed judge reply is no score, not a zero.
+- Deep research is always led by Claude on the deep tier, whatever provider is picked; with no Anthropic key the turn fails with what to do, before any call. Test: "deep research with another provider picked is still led by Claude, with that provider seated as a researcher".
+- The picked provider is seated as one more researcher (`GUEST_ROLE`) for that turn only. Test: "deep research with another provider picked is still led by Claude, with that provider seated as a researcher".
+- A researcher on Claude runs on the quick-tier model unless its role names a model; the lead judges what it brings back. Test: "a deep research turn runs in counted batches: the plan is kept, the lead is told to judge each result, and a third batch is refused".
+- A turn may send `RESEARCH_BATCHES` batches of researchers; a further batch is refused before anything is spent on it. Test: "a deep research turn runs in counted batches: the plan is kept, the lead is told to judge each result, and a third batch is refused".
+- The plan is saved by code, not by a call: the lead's words before its first batch and the briefs it sent, at the session's `research-plan` node. Test: "a deep research turn runs in counted batches: the plan is kept, the lead is told to judge each result, and a third batch is refused".
+- Every researcher's result reaches the lead with a `checked` line written by code: pages opened, addresses cited, addresses cited but never opened, and whether the result is thin. Test: "the check on a researcher's result counts what it opened and names what it cites without opening".
+- The citation pass may add markers and a Sources section and nothing else; `applyCitations` sets it aside if a word of the answer changed, a listed source was not read, or nothing was marked. Test: "a citation pass that rewords the answer, lists a page nobody read, or marks nothing is set aside".
+- The rubric judge is reported beside the mechanical pass rate, never instead of it; a malformed judge reply is no score, not a zero. Test: "the rubric judge's reply is a score only when it is well formed, and a judged run reports its mean beside the pass rate".
 
 ## How it works
 

@@ -1,0 +1,241 @@
+{
+  "open": [
+    {
+      "n": 1,
+      "since": "2026-09-25",
+      "domain": "Providers",
+      "debt": "The DeepSeek adapter has never answered a live call: its only four rows in the installed app's ledger, all from 2026-09-26, are transport errors, and no DeepSeek key is stored. (The rest of milestones M3 and M4 of the [initial build](completed/2026-09-25-initial-build.md) was ticked from that ledger on 2026-12-02.)",
+      "settle": "Store a DeepSeek key and send one turn, or remove the provider"
+    },
+    {
+      "n": 2,
+      "since": "2026-10-30",
+      "domain": "Consent and spend",
+      "debt": "Non-Anthropic providers ship with all-zero price tables, so their calls are counted at $0 and no ceiling binds them",
+      "settle": "Shipped default prices per configured model, or a blocking prompt to enter them"
+    },
+    {
+      "n": 3,
+      "since": "2026-10-30",
+      "domain": "Self-improvement",
+      "debt": "The coding agent and the build commands run with the user's own permissions. A worktree isolates source, not the OS. Consent before an automatic run is the minimum, not the fix",
+      "settle": "An OS sandbox around the agent and `npm test`"
+    },
+    {
+      "n": 4,
+      "since": "2026-10-30",
+      "domain": "Execution and the web",
+      "debt": "Browserbase redirect validation is missing: a remote browser follows redirects the address filter never sees",
+      "settle": "Read the live 3xx contract, then validate every hop as `web.ts` does"
+    },
+    {
+      "n": 5,
+      "since": "2026-10-30",
+      "domain": "Engine",
+      "debt": "No stored tool-event ledger. Tool-loop messages are request-local and the call log holds no tool inputs or outputs, so a trajectory cannot be replayed or audited after the turn",
+      "settle": "Partly paid 2026-12-01: each reply stores `meta.actions` (tool, target, outcome). Still missing: inputs and outputs, redacted, enough to replay"
+    },
+    {
+      "n": 6,
+      "since": "2026-10-30",
+      "domain": "Context",
+      "debt": "No total context-token budget: pinned rules go in whole and `retrievalLimit` caps the number of items, not the prompt size",
+      "settle": "A token budget across the stable block and the memory envelope. Retrieval was scoped to the chat's project and tightened on 2026-12-01, which cut the envelope sharply but is not a budget"
+    },
+    {
+      "n": 7,
+      "since": "2026-10-30",
+      "domain": "Reasoning loop",
+      "debt": "Heuristics are described as measurements: the ReAct check accepts any text over two characters, information gain compares lowercased prediction strings, the posterior update uses one fixed confidence",
+      "settle": "Either make them measure, or relabel them in the tool descriptions and docs"
+    },
+    {
+      "n": 8,
+      "since": "2026-10-30",
+      "domain": "Measuring",
+      "debt": "The eval suites are small (11 and 12 tasks), mostly substring-graded, and the first is at the ceiling for every configuration",
+      "settle": "A suite the quick tier fails often enough to tell two configurations apart"
+    },
+    {
+      "n": 9,
+      "since": "2026-10-25",
+      "domain": "Context and caching",
+      "debt": "`clearStaleResults` still edits history in place when its boundary moves, which needs the `drop_block` thinking-binding workaround. Stepped clearing (2026-12-01) made it rare, not gone",
+      "settle": "Wire Anthropic's server-side context editing (`clear_tool_uses`), off on advised requests"
+    },
+    {
+      "n": 10,
+      "since": "2026-10-25",
+      "domain": "Providers",
+      "debt": "`@anthropic-ai/sdk` is 0.78; current is a major version ahead. Refusal fields are read untyped",
+      "settle": "Its own upgrade task, with the transport tests as the gate"
+    },
+    {
+      "n": 11,
+      "since": "2026-10-30",
+      "domain": "Context",
+      "debt": "A node's summary is written at save time and not re-derived when the body changes, so a retrieved summary can be older than its node. Partly paid 2026-12-02: the store marks such a summary (`summary_stale`) and clears the mark when a new summary is written. Nothing shows the mark to the model yet",
+      "settle": "The memory envelope in `engine.ts` labels a stale summary as such (or sends the body instead); then re-derive on write if marking is not enough"
+    },
+    {
+      "n": 13,
+      "since": "2026-10-26",
+      "domain": "Execution and the web",
+      "debt": "Browserbase has never been called live",
+      "settle": "One recorded live fetch through both of its paths"
+    },
+    {
+      "n": 15,
+      "since": "2026-12-01",
+      "domain": "Free pool",
+      "debt": "No keyed provider has been called (the keyless gateway was, 2026-12-01). The keyed providers' model ids and limits are provenance-core's list of 2026-11-23, unchecked",
+      "settle": "Add one key, run \"Test the pool\", send a turn; correct the catalog from what answers"
+    },
+    {
+      "n": 17,
+      "since": "2026-12-01",
+      "domain": "Self-improvement",
+      "debt": "The improvement trial cannot catch a change that breaks the app before `bootCheck` runs (a syntax error in the main bundle), and does not apply to a packaged app",
+      "settle": "A small supervisor outside the app process. Narrowed 2026-12-01: an in-app supervisor reviews changes before auto-apply, restarts happen when idle, and the trial now covers an installed app; a build that cannot start is still uncaught"
+    },
+    {
+      "n": 18,
+      "since": "2026-12-01",
+      "domain": "Reasoning loop",
+      "debt": "Reviewer checks, digest compaction, stepped clearing, researcher hand-over: all tested against scripted transports, none exercised on a real turn. An attempt on 2026-12-02 failed before any call: a development build on a scratch profile cannot decrypt the key the installed app sealed",
+      "settle": "In the installed app: a high-stakes turn that runs a command; a long session that compacts"
+    },
+    {
+      "n": 19,
+      "since": "2026-12-01",
+      "domain": "Headless",
+      "debt": "Nothing uses the headless port yet. Two real turns went through it on 2026-12-02 on the free pool model (a reply in 2 s; a command turn refused because nothing headless can approve)",
+      "settle": "Route Kronos through it"
+    },
+    {
+      "n": 20,
+      "since": "2026-12-01",
+      "domain": "Packaging",
+      "debt": "An installed build older than the data it opens now stops with a plain message, but only builds from 2026.12.1 on have that message; the installer is unsigned and not notarized",
+      "settle": "Nothing to do for old builds beyond replacing them; signing needs a Developer ID"
+    },
+    {
+      "n": 21,
+      "since": "2026-12-01",
+      "domain": "Engine",
+      "debt": "`engine.ts` is over 5,200 lines",
+      "settle": "Split by domain along the lines of the design docs, with no behaviour change"
+    },
+    {
+      "n": 22,
+      "since": "2026-12-01",
+      "domain": "Self-improvement",
+      "debt": "Doc gardening has only ever run its scan. No agent run has been made on a `docs` gap. Pull requests for its changes are built and tested against a local bare repository, but `gh pr create` has never run from the app, and the docs tree is not on the GitHub remote yet, so every attempt will be refused until the branch is pushed",
+      "settle": "Push the branch; one real `docs` run with `docGardenPr` on; read the proposal and the pull request"
+    },
+    {
+      "n": 23,
+      "since": "2026-12-01",
+      "domain": "Subagents",
+      "debt": "Best-first `explore` steers by each worker's self-reported confidence and has never run on a real turn; nothing shows it reaches as good a branch as working the whole tree",
+      "settle": "One live run on a real step-by-step problem; then score branches with a measured probe where execution is on, and compare against the full tree on a small case"
+    },
+    {
+      "n": 24,
+      "since": "2026-12-01",
+      "domain": "Execution and the web",
+      "debt": "The `web-private` prompt is tested but has never been raised by a real turn (it needs a Claude turn holding private memory). The per-command prompt was raised by real turns in the built app on 2026-12-02, with the native dialog replaced by a recorder: the three buttons and the detail text were as designed, \"always\" stopped the second prompt, \"Don't\" stopped the command. No person has looked at the dialog itself 2026-12-02: the `run-after-web` prompt was seen live on every command after a fetch (screenshots from the user), which is what added its third button; the new three-button forms of `run-after-web` and `web-private` have not been seen in the built app yet",
+      "settle": "One fetch on a Claude turn holding private memory; look at the command dialog once"
+    },
+    {
+      "n": 25,
+      "since": "2026-12-01",
+      "domain": "Skill graph",
+      "debt": "`add_repo.py` and `build_graph.py` have never been run through the executor (`gh` config under `~/.config/gh` may be denied). `query` has: through the real executor on 2026-12-02, which found and fixed the model-cache failure, and then by a model in a real turn in the built app, which listed five entries",
+      "settle": "One `add_repo` in the built app; fix the profile or the tool's advice from what fails"
+    },
+    {
+      "n": 26,
+      "since": "2026-12-01",
+      "domain": "Renderer",
+      "debt": "A session's project is fixed at creation, so the picker moves an empty chat by deleting and recreating it; a chat with messages cannot change project. Partly paid 2026-12-02: `Store.setProject` moves a conversation, with or without messages, and is tested. Nothing calls it yet",
+      "settle": "A `setProject` handler in main and on the bridge, and the picker calling it instead of delete-and-recreate"
+    },
+    {
+      "n": 27,
+      "since": "2026-12-01",
+      "domain": "Attachments",
+      "debt": "Inside a .zip, images and PDFs are still not read (archives are text-only by design), so an archive of only those is skipped with a reason telling the user to attach them directly. Legacy binary Office files (.doc, .xls, .ppt) and OpenDocument files are not read at all. Excel dates come through as serial numbers because number formats are not applied",
+      "settle": "Decide whether archive members may become media blocks under `totalMedia`; a reader for each further format with a fixture test; apply date formats from `xl/styles.xml`"
+    },
+    {
+      "n": 29,
+      "since": "2026-12-01",
+      "domain": "Context",
+      "debt": "`condense()` has run on fixtures, on logs from this checkout, and once (2026-12-02) through the real engine, sandbox executor and store with a scripted model: `ls -la` over 420 files went 6,194 to 156 tokens and its re-run to an 18-token marker, both originals filed. No turn driven by a real model has had its output condensed (the keyless pool model looped on tool calls and timed out; the Anthropic key is only in the installed app), so rounds per task and digest-call count are unmeasured. The `script` tool's per-call results are not condensed",
+      "settle": "An execution-heavy eval suite that reports digest calls, tok/task and s/task with the rules on and off; then condense `script` call results too"
+    }
+  ],
+  "closed": [
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-02",
+      "debt": "The renderer had no interaction tests; the strain note had never been seen rendered",
+      "how": "`npm run test:ui` drives the built app on a scratch profile: the bridge, argument validation, Settings and its save, a seeded conversation, the strain note and the side panel (22 checks). It is not part of `npm test`, and it covers no streamed reply and no native dialog"
+    },
+    {
+      "since": "2026-10-25",
+      "closed": "2026-12-02",
+      "debt": "No improvement run had gone from gap to applied on its own",
+      "how": "Three did, on 2026-12-01 and 2026-12-02: the attachment gaps for .zip, .docx and extensionless files, each worked by the agent, checked, reviewed by the supervisor and applied by the installed app with no hand in between (`CHANGELOG.md`; the installed app's gap ledger shows all three as applied). The third was logged by the improver with a failing test run and passed when re-run on the tree"
+    },
+    {
+      "since": "2026-12-02",
+      "closed": "2026-12-02",
+      "debt": "A command the user declined was recorded in the reply's actions as done (`ok: true`), because a refusal is neither an error nor a run",
+      "how": "Recorded as not done with the note \"declined, did not run\". Found by the first real declined command, in the headless and the built-app runs of 2026-12-02"
+    },
+    {
+      "since": "2026-10-30",
+      "closed": "2026-10-31",
+      "debt": "`singleLoop` defaulted on, so \"ordinary turns go to the quick tier\" described the flag being off",
+      "how": "Default turned off after 23 tasks x 3 runs showed the deep tier matching the quick tier at 7x the cost. See [quick by default](completed/2026-10-31-quick-by-default.md). The context-token budget half of that audit item is still open as #6"
+    },
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-01",
+      "debt": "Applying an improvement could reset uncommitted files to their last commit (`git apply --3way` on a dirty tree), and every diff carried the symlinked `node_modules`, so the plain apply always failed first",
+      "how": "Checked plain apply only; `node_modules` excluded from the diff; two regression tests on a dirty repository. Found by the first real run, which did overwrite two files; both recovered from the run's snapshot"
+    },
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-01",
+      "debt": "Copy buttons did nothing: the page is denied every browser permission, clipboard included",
+      "how": "Copy goes through main (`copyText`)"
+    },
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-01",
+      "debt": "Opening a conversation showed its top, not its latest message",
+      "how": "The thread jumps to the end whenever the open conversation changes"
+    },
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-01",
+      "debt": "An old installed build crashed every screen with a raw schema error on settings a newer build had written",
+      "how": "`SettingsStore.get` now names the cause and stops without changing anything; a current installer was built"
+    },
+    {
+      "since": "2026-10-30",
+      "closed": "2026-12-02",
+      "debt": "DNS rebinding was narrowed, not closed: the name was validated and then `fetch` resolved it again (#12)",
+      "how": "Each hop is requested by `pinnedFetch` at an address from the answer that was checked. Tests: a name that would answer private the second time is resolved once and connected to at its first address; a loopback server is reached under a name that cannot resolve. Not yet run against a public site from the app"
+    },
+    {
+      "since": "2026-12-01",
+      "closed": "2026-12-02",
+      "debt": "In a fresh worktree `npm test` failed the doc-drift test, because the docs name the gitignored `outputs/installer/` (#28)",
+      "how": "`docDrift` asks git whether a missing path is ignored and does not report it. Tested on a temporary repository, and the suite was run in a worktree with the folder removed"
+    }
+  ]
+}
