@@ -28,8 +28,8 @@ What will be true when this is done, and why it is worth doing.
 How, in a paragraph. What was considered and not chosen.
 
 ## Steps
-- [x] Step, with how it was verified (the test, the command, the date).
-- [ ] Step not done yet.
+<!-- generated:start steps ... -->
+<!-- generated:end steps -->
 
 ## Decision log
 - YYYY-MM-DD: what was decided, and the reason. Include the things tried that did not work.
@@ -41,10 +41,21 @@ What was actually run, and what was not. Keep "tests pass" and "exercised live" 
 What this did not finish. Each item also goes in the tech-debt tracker.
 ```
 
+A plan's steps are data. They live in [`exec-plans/plans.json`](exec-plans/plans.json), one row a step (`n`, `step`, `done`, and for a done step `evidence` and `date`), and `npm run docs` writes the checklist into the plan between the two `generated` lines. The prose of a plan is Markdown because it is read once and argued with; progress is rows because it is updated many times, and a progress log kept as prose grows until nobody can find the open step in it. The generator refuses a step over 320 characters, and a done step with no evidence or no date. Plans written before 2026-12-02 keep their steps inline until they are next touched.
+
+Steps still open, across the active plans tracked this way:
+
+<!-- generated:start open-steps from docs/exec-plans/plans.json by `npm run docs` -->
+| Plan | Step | Still to do |
+| --- | --- | --- |
+| [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 7 | Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns. |
+| [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 8 | One real objective in the installed app (a competition bot or a Kaggle folder), with a restore. |
+<!-- generated:end open-steps -->
+
 Rules that keep them useful:
 
 - **Update it as you go, not at the end.** The decision log is written when the decision is made. A plan reconstructed afterwards leaves out the dead ends, which are the valuable part.
-- **A step is ticked only with its evidence beside it.** "Done" without how it was checked is not done.
+- **A step is ticked only with its evidence beside it.** "Done" without how it was checked is not done, and for a plan in `plans.json` the generator will not write it.
 - **Finish by moving it.** When the work is complete and verified, set the status line and move the file to [`exec-plans/completed/`](exec-plans/completed/). If it was dropped, say why and move it there too, marked abandoned.
 - **Carry what is left into the [tech-debt tracker](exec-plans/tech-debt-tracker.md)** (an entry in `docs/exec-plans/tech-debt.json`, then `npm run docs`), so open items are in one place rather than scattered at the bottom of old plans.
 - **Change the design doc in the same commit as the behaviour.** A plan says what was done; the design doc says how the thing works now, in three sections: Rules, How it works, History. A dated finding or a measurement goes in the doc's history file under `exec-plans/completed/`, not in the doc.

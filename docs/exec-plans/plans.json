@@ -1,0 +1,61 @@
+{
+  "plans": [
+    {
+      "file": "active/2026-12-02-hill-climbing.md",
+      "steps": [
+        {
+          "n": 1,
+          "step": "`src/main/checkpoint.ts`: snapshot, diff size and restore in a shadow git directory, with guards on the home folder and on size.",
+          "done": true,
+          "evidence": "`tests/checkpoint.test.ts`, 5 tests against real git; the climb suite's dry run takes checkpoints with the real sandbox running the commands.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 2,
+          "step": "Done-gate: an answer claiming success fails a deterministic check when the last command failed, or when files changed and nothing was run afterwards.",
+          "done": true,
+          "evidence": "`tests/attempts.test.ts` (the gate alone) and three scripted turns in `tests/climb.test.ts`.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 3,
+          "step": "`objective` and `attempt` tools, the two tables, the rendered record in the turn's envelope, an attempt's rounds dropped from the request when it closes, and one forced reply with no tools when a failure survives three changes.",
+          "done": true,
+          "evidence": "`tests/climb.test.ts`: scripted model, real commands and real checkpoints in a scratch folder.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 4,
+          "step": "`explore` with `measure`: each branch returns files, the harness writes them one branch at a time, runs the objective and records an attempt, so branches are ranked by a measured score.",
+          "done": true,
+          "evidence": "Two scripted turns in `tests/climb.test.ts`: both branches start from the baseline tree, the folder ends on the best, and a file outside the list is not written.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 5,
+          "step": "A climb suite in `evals/` (four folders with a scoring command), graded by the score the eval measures itself through the sandbox.",
+          "done": true,
+          "evidence": "`npm run eval -- --suite=climb --config=quick`, dry: 4/4, real sandbox and checkpoints, measured 0.5093 to 1, 0.1425 to 0.845, 0.1177 to 0.9559 and 0 to 1 with a scripted model applying the reference change.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 6,
+          "step": "Plan progress as data: `docs/exec-plans/plans.json` rendered into each plan and into PLANS.md by `npm run docs`.",
+          "done": true,
+          "evidence": "`npm run docs` writes this list; `tests/plan-steps.test.ts` holds the caps and the evidence rule.",
+          "date": "2026-12-02"
+        },
+        {
+          "n": 7,
+          "step": "Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns.",
+          "done": false
+        },
+        {
+          "n": 8,
+          "step": "One real objective in the installed app (a competition bot or a Kaggle folder), with a restore.",
+          "done": false
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,8 @@
 //   docs/design-docs/index.md              the catalogue, from each design doc's front matter
 //   docs/exec-plans/tech-debt-tracker.md   open and closed debt, from docs/exec-plans/tech-debt.json
 //   docs/QUALITY_SCORE.md                  grades and trend, from docs/quality.json
+//   docs/exec-plans/<plan>.md (its steps)  from docs/exec-plans/plans.json
+//   docs/PLANS.md (open steps)             the same rows, the ones not done
 //
 // `npm run docs` rewrites them. `npm run docs -- --check` changes nothing and
 // exits 1 when a committed file differs from what would be written, which is
@@ -15,6 +17,7 @@
 //   <!-- generated:end NAME -->
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderSteps, stepIssues } from "./plan-steps.mjs";
 
 const check = process.argv.includes("--check");
 const root = process.cwd();
@@ -145,6 +148,35 @@ const outputs = new Map();
     file,
   );
   outputs.set(file, text);
+}
+
+// --- plan steps ------------------------------------------------------------------------
+// Progress is rows; the plan's prose is not. Each plan listed in plans.json
+// gets its checklist written from the rows, and PLANS.md lists every step
+// still open across the active plans.
+{
+  const { plans } = JSON.parse(read("docs/exec-plans/plans.json"));
+  const problems = plans.flatMap(stepIssues);
+  if (problems.length) throw new Error("plans.json: " + problems.join("; "));
+  const open = [];
+  for (const plan of plans) {
+    const file = join("docs/exec-plans", plan.file);
+    outputs.set(file, fill(read(file), "steps", renderSteps(plan.steps), file));
+    if (plan.file.startsWith("active/"))
+      for (const s of plan.steps)
+        if (!s.done)
+          open.push([`[${plan.file.slice(7, -3)}](exec-plans/${plan.file})`, s.n, s.step.trim()]);
+  }
+  const file = "docs/PLANS.md";
+  outputs.set(
+    file,
+    fill(
+      read(file),
+      "open-steps",
+      open.length ? table(["Plan", "Step", "Still to do"], open) : "Nothing open in the plans tracked as data.",
+      file,
+    ),
+  );
 }
 
 let stale = 0;

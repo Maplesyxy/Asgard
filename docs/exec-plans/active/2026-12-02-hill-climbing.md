@@ -1,6 +1,6 @@
 # Hill climbing: a measured score, checkpoints and an attempt ledger (2026-12-02)
 
-> Status: **active**. Steps 1 to 3 are built and tested on branch `attempts`; none of it has been run by a real model.
+> Status: **active**. Built and tested; nothing here has been run by a real model yet, which is what the two open steps are.
 
 ## Goal
 
@@ -23,12 +23,16 @@ Considered and not chosen: `git stash create` in the user's repository (misses u
 
 ## Steps
 
-- [x] 1. `src/main/checkpoint.ts`: snapshot, diff size and restore in a shadow git directory, with guards on the home folder and on size. Verified by `tests/checkpoint.test.ts` (5 tests against real git, 2026-12-02).
-- [x] 2. Done-gate: a deterministic check that fails an answer claiming success when the last command failed, or when files changed and nothing was run afterwards. Verified by `tests/attempts.test.ts` (the gate alone) and three scripted turns in `tests/climb.test.ts`, 2026-12-02.
-- [x] 3. `objective` and `attempt` tools, the two tables, the rendered ledger in the turn's envelope, the attempt's raw rounds dropped from the window when it closes, and a no-progress detector that forces one round of reasoning. Verified by `tests/climb.test.ts` (scripted model, real commands and real checkpoints in a scratch folder), 2026-12-02. `npm test`: 384 pass.
-- [ ] 4. `explore` with `measure`: each branch returns files, the harness applies them one at a time, runs the objective and records an attempt, so branches are ranked by a measured score.
-- [ ] 5. A climb suite in `evals/` (tasks with a score command), graded by the score the eval measures itself.
-- [ ] 6. Plan progress as data: `docs/exec-plans/plans.json` rendered by `npm run docs`.
+<!-- generated:start steps from docs/exec-plans/plans.json by `npm run docs`; edit the rows, not this list -->
+- [x] 1. `src/main/checkpoint.ts`: snapshot, diff size and restore in a shadow git directory, with guards on the home folder and on size. Verified 2026-12-02: `tests/checkpoint.test.ts`, 5 tests against real git; the climb suite's dry run takes checkpoints with the real sandbox running the commands.
+- [x] 2. Done-gate: an answer claiming success fails a deterministic check when the last command failed, or when files changed and nothing was run afterwards. Verified 2026-12-02: `tests/attempts.test.ts` (the gate alone) and three scripted turns in `tests/climb.test.ts`.
+- [x] 3. `objective` and `attempt` tools, the two tables, the rendered record in the turn's envelope, an attempt's rounds dropped from the request when it closes, and one forced reply with no tools when a failure survives three changes. Verified 2026-12-02: `tests/climb.test.ts`: scripted model, real commands and real checkpoints in a scratch folder.
+- [x] 4. `explore` with `measure`: each branch returns files, the harness writes them one branch at a time, runs the objective and records an attempt, so branches are ranked by a measured score. Verified 2026-12-02: Two scripted turns in `tests/climb.test.ts`: both branches start from the baseline tree, the folder ends on the best, and a file outside the list is not written.
+- [x] 5. A climb suite in `evals/` (four folders with a scoring command), graded by the score the eval measures itself through the sandbox. Verified 2026-12-02: `npm run eval -- --suite=climb --config=quick`, dry: 4/4, real sandbox and checkpoints, measured 0.5093 to 1, 0.1425 to 0.845, 0.1177 to 0.9559 and 0 to 1 with a scripted model applying the reference change.
+- [x] 6. Plan progress as data: `docs/exec-plans/plans.json` rendered into each plan and into PLANS.md by `npm run docs`. Verified 2026-12-02: `npm run docs` writes this list; `tests/plan-steps.test.ts` holds the caps and the evidence rule.
+- [ ] 7. Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns.
+- [ ] 8. One real objective in the installed app (a competition bot or a Kaggle folder), with a restore.
+<!-- generated:end steps -->
 
 ## Decision log
 
@@ -36,6 +40,9 @@ Considered and not chosen: `git stash create` in the user's repository (misses u
 - 2026-12-02: why-it-failed is given on the next `begin` (`learned`) or on `abandon`, not on `score`. The model cannot know the outcome before the score exists, and a separate call to annotate costs a round trip per attempt.
 - 2026-12-02: a failed attempt is not restored automatically. Building on a worse state is sometimes right; the result of `score` says the workspace still holds the attempt and how to return to the best.
 - 2026-12-02: measured branches run one at a time in the real workspace. Parallel copies would not hold ignored data.
+- 2026-12-02: a branch worker returns whole files and the harness writes them. Workers get no shell: a subagent with `run` would be a second thing that executes commands, and the harness can check a returned path against the list it was given before anything is written.
+- 2026-12-02: an objective remembers how its baseline was read. Without that, a scoring command that crashed with no score line was indistinguishable from a check that fails, and a failing test suite as a baseline was reported as "could not be measured". Found by the climb suite's fourth task on its first dry run.
+- 2026-12-02: the eval's own measurement goes through the sandbox, not a plain shell. By the end of a task the folder holds code a model wrote.
 
 - 2026-12-02: the record first listed a measured-but-worse attempt under "next best" by score, which dropped its reason and read as a recommendation. A test of the next turn's envelope caught it. Now only attempts that were the best when scored are listed as earlier bests; anything else measured is under "did not improve" with its reason.
 - 2026-12-02: the failure signature first matched `error` as a whole word and so missed `KeyError`, naming a Python failure by its traceback header. Caught by the step-back test.
@@ -43,10 +50,10 @@ Considered and not chosen: `git stash create` in the user's repository (misses u
 
 ## Verification
 
-Run: `npm test` (384 pass, 2026-12-02), `npx tsc --noEmit`, `npx prettier --check src tests`. The checkpoint tests use real git; the climb tests run real shell commands in a scratch folder with a scripted model.
+Run on 2026-12-02: `npm test`, `npx tsc --noEmit`, `npx prettier --check src tests`, and `npm run eval -- --suite=climb --config=quick` in dry mode. The checkpoint tests use real git. The climb tests run real shell commands in a scratch folder under a scripted model. The dry eval runs the same tools through the real sandbox, with a scripted model that applies each task's reference change.
 
-Not run: anything with a real model. The executor in the climb tests is a plain shell, so the sandbox profile was not exercised with git's shadow directory in play (the harness's git calls do not go through the sandbox).
+Not run: anything with a real model. No live eval (it spends money and runs model-written commands unattended in a home-scope sandbox, so it is started on purpose). Not rebuilt into the installed app.
 
 ## Left open
 
-To be filled as steps land.
+Steps 7 and 8 above. In the debt tracker under Scored work: no live run, the done-gate's word match, nested repositories recorded as links, the checkpoint store never pruned. Older active plans still keep their steps inline; they move to `plans.json` when next touched.
