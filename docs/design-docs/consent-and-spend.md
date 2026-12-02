@@ -2,10 +2,31 @@
 
 Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`approve`, `withinBudget`), src/main/index.ts (`askUser`).
 
-## Consent
+## Rules
 
-Anything that spends money, runs code, or reaches outside this machine goes through `Engine.approve`, typed as `ConsentRequest` — the improver included, which for a while was the one subsystem that bypassed it. `index.ts` holds one `askUser` handler and passes it to both, so there is exactly one of these dialogs in the app. Every request carries the same three fields because they are the three questions the user would otherwise have to ask: `title` (what for), `detail` (how it will go about it), and `ifDeclined` (what refusing costs). Main renders them in a modal whose default button is always refusal. The answer is a `Consent`: yes, no, or, for `run-command` only, `"always"`, which runs this one and stops asking for the rest of the conversation. No other kind offers it, because "always" would mean something different for each of them (every fetch this turn? every repository ever?), and the engine, not the dialog, decides what the word covers. With no window (headless, or the improver's own prompts, which are yes or no) the answer is no. Do not add a sensitive action that bypasses this seam, and do not add a consent request that omits `ifDeclined`.
+- Anything that spends money, runs code or reaches outside the machine goes through `Engine.approve` as a `ConsentRequest` carrying `title`, `detail` and `ifDeclined`. Test: "every command on the user's files asks, with the command and its purpose shown; 'always' stops the asking for that conversation; the allowlist never asks".
+- The dialog's default is refusal, and with no window the answer is no. Test: "a headless turn cannot approve anything: a command on the user's files is refused".
+- Only `run-command` may be answered `"always"`, and the engine decides what that covers. Test: "the allowlist never covers a command that follows a web page".
+- Spend is checked before each provider call, with a hold reserved across the call. Test: "a turn stops and asks once it passes the spend ceiling".
+- Approving clears one tranche, never the ceiling. Test: "approving clears one more tranche, not the ceiling".
+- The daily ceiling is summed from the call log, so it survives restarts. Test: "the daily ceiling is checked before the turn starts, from the call log".
+- Zero on a ceiling is a choice to stop asking. Test: "no ceiling means no prompt".
+- An unpriced provider is reported as unmetered, never shown as free. (no test)
+
+## How it works
+
+### Consent
+
+`index.ts` holds one `askUser` handler and passes it to both, so there is exactly one of these dialogs in the app. Every request carries the same three fields because they are the three questions the user would otherwise have to ask: `title` (what for), `detail` (how it will go about it), and `ifDeclined` (what refusing costs). Main renders them in a modal whose default button is always refusal. The answer is a `Consent`: yes, no, or, for `run-command` only, `"always"`, which runs this one and stops asking for the rest of the conversation.
+
+No other kind offers it, because "always" would mean something different for each of them (every fetch this turn? every repository ever?), and the engine, not the dialog, decides what the word covers. With no window (headless, or the improver's own prompts, which are yes or no) the answer is no. Do not add a sensitive action that bypasses this seam, and do not add a consent request that omits `ifDeclined`.
 
 The kinds, and what each one is for: `run-command` (a command on the user's files, with its purpose), `run-after-web` (a command on a turn that has read a page; always asks), `trust-folder` (retired as a question, kept as a kind), `web-private` (an address or query leaving the machine while private memory is in context), `skill-graph-add` and `skill-graph-curate` (changing the user's local skill graph), `improve-run` and `push-docs` (the improver), `spend-turn` and `spend-day` (money).
 
-Spend is checked **before** each provider call, not after the turn: a deep turn fans out to a dozen calls, and an after-the-fact total is a bill rather than a decision. Checking is not enough on its own, because `turnSpend` only moves when a call _returns_ — eight delegates in one `Promise.all` all passed the same stale total. A call reserves a pessimistic hold before dispatch and releases it when the real cost is known, and the trigger is committed plus held. Deliberately not plus the next call's own worst case: that was tried, and since one Claude deep call reaches $0.60 at a 12k output ceiling, past the $0.50 default, every first call of every turn asked. A hold is pessimistic; a trigger is not. The daily ceiling is checked per call too — it used to be read once per turn from the call log, so a turn starting at $4.99 of a $5 day ran to any size. An unpriced provider cannot be metered at all: the three non-Anthropic tables ship as zeros, those calls are billed by the vendor and counted as $0 here, and `Engine.unmeteredProviders()` is what reports it. Asking the user per call was tried and made cross-vendor meshing stop working instead of metering anything. `spendPerTurn` clears one tranche at a time, so approving does not remove the ceiling -- a long turn is asked again at each further multiple. `spendPerDay` is summed from the call log before a turn starts, so it survives restarts and counts every tier. Zero on either is an explicit choice to stop asking. Estimates are only as good as the price tables in Settings, and the prompt says so.
+Spend is checked **before** each provider call, not after the turn: a deep turn fans out to a dozen calls, and an after-the-fact total is a bill rather than a decision. Checking is not enough on its own, because `turnSpend` only moves when a call _returns_ — eight delegates in one `Promise.all` all passed the same stale total. A call reserves a pessimistic hold before dispatch and releases it when the real cost is known, and the trigger is committed plus held. A hold is pessimistic; a trigger is not.
+
+An unpriced provider cannot be metered at all: the three non-Anthropic tables ship as zeros, those calls are billed by the vendor and counted as $0 here, and `Engine.unmeteredProviders()` is what reports it. `spendPerTurn` clears one tranche at a time, so approving does not remove the ceiling -- a long turn is asked again at each further multiple. `spendPerDay` is summed from the call log before a turn starts, so it survives restarts and counts every tier. Zero on either is an explicit choice to stop asking. Estimates are only as good as the price tables in Settings, and the prompt says so.
+
+## History
+
+- [Dated findings, measurements and what was tried](../exec-plans/completed/2026-12-02-consent-and-spend-history.md), moved out of this doc on 2026-12-02.

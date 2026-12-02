@@ -49,3 +49,69 @@ test("every test a nested AGENTS.md names exists", () => {
           missing.push(`${file}: ${m[1]}`);
   assert.deepEqual(missing, []);
 });
+
+// --- the shape of a design doc --------------------------------------------------------
+// A design doc is three things in a fixed order: the rules a change must keep
+// (one line each, findable by search), how the thing works now (short), and a
+// link to its history. Essays were the old shape: one rule cost a whole page to
+// find, and any edit rewrote a paragraph-long line.
+const DESIGN = "docs/design-docs";
+const designDocs = () =>
+  readdirSync(resolve(process.cwd(), DESIGN))
+    .filter(
+      (f) => f.endsWith(".md") && !["index.md", "core-beliefs.md"].includes(f),
+    )
+    .sort();
+const section = (text: string, name: string) => {
+  const from = text.indexOf(`\n## ${name}\n`);
+  if (from < 0) return null;
+  const rest = text.slice(from + name.length + 5);
+  const to = rest.search(/\n## /);
+  return to < 0 ? rest : rest.slice(0, to);
+};
+test("every design doc is rules, then how it works, then history", () => {
+  for (const f of designDocs()) {
+    const text = read(join(DESIGN, f));
+    const at = ["Rules", "How it works", "History"].map((h) =>
+      text.indexOf(`\n## ${h}\n`),
+    );
+    assert.ok(
+      at.every((i) => i > 0) && at[0] < at[1] && at[1] < at[2],
+      `${f} needs ## Rules, ## How it works and ## History, in that order`,
+    );
+    const rules = section(text, "Rules")!
+      .split("\n")
+      .filter((l) => l.startsWith("- "));
+    assert.ok(rules.length >= 3, `${f} states its rules`);
+    // conventions.md is the cross-domain list; the tests are named where
+    // each rule is held, in the domain docs and the folder files.
+    if (f !== "conventions.md")
+      for (const rule of rules)
+        assert.match(
+          rule,
+          /(Tests?: ("|`npm run test:ui`)|\(no test[ :)])/,
+          `${f}: a rule names its test or says there is none: ${rule.slice(0, 80)}`,
+        );
+    for (const para of section(text, "How it works")!.split(/\n\s*\n/)) {
+      if (/^(\||```|#|\s*[-*] |\s*\d+\. )/.test(para.trim())) continue;
+      const count = para.trim().split(/\s+/).length;
+      assert.ok(count <= 130, `${f}: a paragraph of ${count} words; split it`);
+    }
+  }
+});
+test("every test a design doc's rules name exists", () => {
+  const source = readdirSync(resolve(process.cwd(), "tests"))
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => read(join("tests", f)))
+    .join("\n");
+  const missing: string[] = [];
+  for (const f of designDocs())
+    for (const rule of (section(read(join(DESIGN, f)), "Rules") ?? "")
+      .split("\n")
+      .filter((l) => /Tests?: "/.test(l)))
+      for (const m of rule
+        .slice(rule.search(/Tests?: "/))
+        .matchAll(/"([^"]+)"/g))
+        if (!source.includes(`test("${m[1]}"`)) missing.push(`${f}: ${m[1]}`);
+  assert.deepEqual(missing, []);
+});
