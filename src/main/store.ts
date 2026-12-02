@@ -376,6 +376,20 @@ export class Store {
     this.saveSession(forked);
     return this.session(forked.id);
   }
+  /**
+   * Move a conversation to another project, or to none. A session's project
+   * is one column: its own nodes live under /sessions whatever the project,
+   * so nothing in the tree moves. What the conversation already wrote into
+   * the old project (decisions, notes) stays there, because it was true of
+   * that project when it was written.
+   */
+  setProject(id: string, project: string) {
+    this.session(id);
+    const path = project.trim() ? this.project(project) : "";
+    if (project.trim() && !path) throw new Error("That is not a project name.");
+    this.db.prepare("UPDATE sessions SET project=? WHERE id=?").run(path, id);
+    return this.session(id);
+  }
   /** Rename a conversation. The session node title follows it. */
   renameSession(id: string, title: string) {
     const s = this.session(id);
