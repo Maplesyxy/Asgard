@@ -1438,6 +1438,86 @@ test("an Office file is never skipped as 'not text', whatever its name looks lik
     assert.match(a.text, /^Syllabus & schedule\n/);
   rmSync(dir, { recursive: true, force: true });
 });
+test("a file with no extension is read by what it contains", () => {
+  // The names a recorded gap quoted: downloads saved without an extension, and
+  // one whose title has a dot in it so that it appears to have an unknown one.
+  const dir = mkdtempSync(join(tmpdir(), "asgard-noext-"));
+  const png = Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    Buffer.alloc(16),
+  ]);
+  const files: [string, string | Buffer][] = [
+    ["Notes on Materials", DOCX_FIXTURE()],
+    ["September 24-25_ Textiles", PPTX_FIXTURE()],
+    ["October 1-2_ Base Metals additions", XLSX_FIXTURE()],
+    ["Reading wk. 3", DOCX_FIXTURE()],
+    ["Handout", Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.alloc(8)])],
+    ["Photo", png],
+    ["Plain", "NOEXT_PLAIN_TEXT"],
+    ["Old", Buffer.concat([Buffer.from("d0cf11e0a1b11ae1", "hex"), png])],
+    ["Other", makeZip([{ name: "a.bin", body: Buffer.from([0, 1, 2]) }])],
+    ["Junk", Buffer.from([0, 1, 2, 3, 0, 0, 7])],
+  ];
+  for (const [n, body] of files) writeFileSync(join(dir, n), body);
+  const bundle = join(dir, "bundle.zip");
+  writeFileSync(
+    bundle,
+    makeZip([
+      { name: "week1/Notes on Wood", body: DOCX_FIXTURE() },
+      { name: "week1/Scan", body: "%PDF-1.4 \u0000\u0000ZIP_PDF" },
+    ]),
+  );
+  const attachments = new Attachments();
+  const descriptors = attachments.read([
+    ...files.map(([n]) => join(dir, n)),
+    bundle,
+  ]);
+  assert.deepEqual(
+    descriptors.map((d) => [d.label, d.kind, d.included]),
+    [
+      ["Notes on Materials", "text", true],
+      ["September 24-25_ Textiles", "text", true],
+      ["October 1-2_ Base Metals additions", "text", true],
+      ["Reading wk. 3", "text", true],
+      ["Handout", "pdf", true],
+      ["Photo", "image", true],
+      ["Plain", "text", true],
+      ["Old", "text", false],
+      ["Other", "text", false],
+      ["Junk", "text", false],
+      // Archives stay text-only: the document is read, the PDF is not.
+      ["bundle.zip/week1/Notes on Wood", "text", true],
+      ["bundle.zip/week1/Scan", "text", false],
+    ],
+  );
+  assert.match(descriptors[7].reason!, /old-format Office file/);
+  assert.equal(descriptors[8].reason, "Skipped: not text.");
+  assert.equal(descriptors[9].reason, "Skipped: not text.");
+  // Walking the folder reaches the same reader.
+  const walked = attachments.read([dir]);
+  assert.equal(
+    walked.find((d) => d.name === "Notes on Materials")?.included,
+    true,
+  );
+  attachments.release(walked.map((d) => d.id));
+  const taken = attachments.take(descriptors.map((d) => d.id));
+  assert.match(taken[0].text, /^Syllabus & schedule\n/);
+  assert.match(taken[1].text, /FIRST_SLIDE title/);
+  assert.match(taken[2].text, /Ada\t91\.5/);
+  assert.match(taken[3].text, /Essay \| Friday/);
+  assert.equal(taken[4].media?.mediaType, "application/pdf");
+  assert.equal(taken[5].media?.mediaType, "image/png");
+  assert.equal(taken[6].text, "NOEXT_PLAIN_TEXT");
+  assert.match(taken[10].text, /Essay \| Friday/);
+  assert.ok(!taken[11].media && !taken[11].text);
+  // A sniffed image is held to the image cap like a named one.
+  const big = join(dir, "Big");
+  writeFileSync(big, Buffer.concat([png, Buffer.alloc(LIMITS.imageBytes)]));
+  const [bigD] = attachments.read([big]);
+  assert.equal(bigD.included, false);
+  assert.match(bigD.reason!, /images must be under/);
+  rmSync(dir, { recursive: true, force: true });
+});
 test("a zip of Office files is read; one of only images and PDFs says so", () => {
   const dir = mkdtempSync(join(tmpdir(), "asgard-office-zip-"));
   const course = join(dir, "course_files_export.zip");

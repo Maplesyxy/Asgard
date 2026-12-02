@@ -157,6 +157,47 @@ const looksBinary = (buf: Buffer) => {
   for (const b of head) if (b < 9 || (b > 13 && b < 32)) odd++;
   return head.length > 0 && odd / head.length > 0.15;
 };
+/**
+ * What a binary file is, by its leading bytes, when its name does not say: a
+ * download saved with no extension, or with dots in its title. Answers with the
+ * extension the file should have had. Only the zip directory is walked to tell
+ * the Office formats apart; nothing is inflated here.
+ */
+export function sniffType(buf: Buffer): string | undefined {
+  const head = buf.subarray(0, 12);
+  const at = (hex: string, from = 0) =>
+    head.subarray(from, from + hex.length / 2).toString("hex") === hex;
+  if (at("255044462d")) return ".pdf";
+  if (at("89504e470d0a1a0a")) return ".png";
+  if (at("ffd8ff")) return ".jpg";
+  if (at("474946383761") || at("474946383961")) return ".gif";
+  if (at("52494646") && at("57454250", 8)) return ".webp";
+  if (at("d0cf11e0a1b11ae1")) return "ole";
+  if (!at("504b0304")) return undefined;
+  let found: string | undefined;
+  try {
+    unzipSync(
+      buf,
+      (n) => {
+        found ??=
+          n === "word/document.xml"
+            ? ".docx"
+            : n === "ppt/presentation.xml"
+              ? ".pptx"
+              : n === "xl/workbook.xml"
+                ? ".xlsx"
+                : undefined;
+        return false;
+      },
+      { scan: 20000 },
+    );
+  } catch {
+    return undefined;
+  }
+  return found;
+}
+const OLE_REASON =
+  "Skipped: an old-format Office file (.doc, .ppt or .xls); save it as .docx, .pptx or .xlsx and attach that.";
 const skip = (
   name: string,
   label: string,
@@ -257,7 +298,25 @@ export class Attachments {
       if (image || ext === ".pdf")
         return this.fromMedia(name, label, buf, image ?? "application/pdf");
       if (OFFICE_EXT.has(ext)) return this.fromOffice(name, label, buf);
-      return this.fromBuffer(name, label, buf);
+      // The name did not say what this is; the content may.
+      const real = looksBinary(buf) ? sniffType(buf) : undefined;
+      if (real === ".pdf" || (real && IMAGE_TYPES[real])) {
+        if (real !== ".pdf" && buf.length > LIMITS.imageBytes)
+          return skip(
+            name,
+            label,
+            buf.length,
+            `Skipped: images must be under ${Math.round(LIMITS.imageBytes / 1024 / 1024)} MB.`,
+            "image",
+          );
+        return this.fromMedia(
+          name,
+          label,
+          buf,
+          IMAGE_TYPES[real] ?? "application/pdf",
+        );
+      }
+      return this.fromBuffer(name, label, buf, real);
     };
     const walk = (dir: string, prefix: string, depth: number) => {
       if (depth > LIMITS.depth || out.length >= LIMITS.files) return;
@@ -346,7 +405,12 @@ export class Attachments {
     name: string,
     label: string,
     buf: Buffer,
+    /** The sniffed type, when the caller already looked. */
+    real = looksBinary(buf) ? sniffType(buf) : undefined,
   ): StoredAttachment {
+    if (real && OFFICE_EXT.has(real))
+      return this.fromOffice(name, label, buf, real);
+    if (real === "ole") return skip(name, label, buf.length, OLE_REASON);
     if (looksBinary(buf))
       return skip(name, label, buf.length, "Skipped: not text.");
     let text = buf.toString("utf8");
@@ -377,10 +441,11 @@ export class Attachments {
     name: string,
     label: string,
     buf: Buffer,
+    ext = extname(name).toLowerCase(),
   ): StoredAttachment {
     let doc: { text: string; truncated: boolean };
     try {
-      doc = officeText(extname(name).toLowerCase(), buf);
+      doc = officeText(ext, buf);
     } catch {
       return skip(
         name,
