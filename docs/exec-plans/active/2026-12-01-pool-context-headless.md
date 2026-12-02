@@ -1,6 +1,6 @@
 # Free pool, context work without a model, headless (2026-12-01)
 
-> Status: **active**. Implemented, tested and built into installer 2026.12.1. Uncommitted on branch `pool-prune-finish`. Nothing in it has been exercised against a real provider yet; the steps left are all verification.
+> Status: **active**. Committed, merged to `master` and installed (2026-12-01). Two verification steps are left and both need something only the user has: a key for a pooled provider, and a Claude turn in the installed app (the stored key could not be used from a scratch profile on 2026-12-02: a development build cannot decrypt it).
 
 ## Goal
 
@@ -31,12 +31,12 @@ New behaviour goes in new, pure modules where it can (`pool.ts`, `context.ts`, `
 - [x] Side panel beside each conversation for what a reply made (long or previewable code blocks, notes saved to memory), tabs kept per conversation; copy through main; a reopened conversation lands on its latest message.
 - [x] The improver's apply step fixed after it overwrote uncommitted files on its first real run. Verified: two regression tests on a dirty repository; both lost files compared byte for byte against the run's snapshot after recovery.
 - [x] Self-update loop after prominence-chan, inside the app: deep-tier supervisor before auto-apply, `CHANGELOG.md` in the source, restart only when nothing is queued. Verified: tests for the veto, an unreachable supervisor and the changelog. The self-swap of an installed app has not been exercised.
-- [ ] Open the new installer and confirm the app reads the existing data.
+- [x] Open the new installer and confirm the app reads the existing data. Verified 2026-12-02 from a read-only copy of the installed app's database: the build installed at 19:22 on 2026-12-01 went on to work three gaps from its own ledger and apply them (rows updated 23:26, 23:38 and 00:27 UTC), and wrote call rows after the install. Nobody recorded looking at its screens.
 - [x] Pool exercised live through the keyless gateway: card rendered in the built app on a scratch profile, gateway switched on, "Test the pool" answered (call log: `pool:kilo/nvidia/nemotron-3-ultra-550b-a55b:free`, about one second).
 - [ ] Add one keyed provider's key, run "Test the pool", send one real turn on it. Correct `POOL_CATALOG` from what actually answers.
-- [ ] Look at the strain note in the running app.
-- [ ] One live high-stakes turn that runs a command, to see a reviewer check run for real.
-- [ ] Commit.
+- [x] Look at the strain note in the running app. Verified 2026-12-02: `npm run test:ui` seeds a pressed conversation in the built app on a scratch profile and asserts the note and both reasons render; the screenshot was read.
+- [ ] One live high-stakes turn that runs a command, to see a reviewer check run for real. Tried 2026-12-02 on a scratch profile with the stored key copied as ciphertext: the request failed at once, because a development build cannot decrypt a key the installed app sealed. It has to be done in the installed app.
+- [x] Commit. `54e6596` on 2026-12-01, merged to `master` and pushed.
 
 ## Decision log
 
@@ -62,7 +62,9 @@ New behaviour goes in new, pure modules where it can (`pool.ts`, `context.ts`, `
 
 Run: `npx tsc --noEmit` clean, `npx prettier --check src tests` clean, `npm test` 284 of 284, `npm run build`, `npm run dist`, smoke boot, headless probe.
 
-Not run: any pooled provider; any real model call through the new paths; the Settings pool card and the strain note on screen; the installed app against the real data folder.
+Not run on 2026-12-01: any pooled provider; any real model call through the new paths; the Settings pool card and the strain note on screen; the installed app against the real data folder.
+
+Run on 2026-12-02, in the built app on scratch profiles, on the keyless pool model (`pool:kilo/nvidia/nemotron-3.5-super-vl:free`, no cost): two turns through the headless port (a reply in 2 s; a command turn refused because nothing headless can approve); four turns in the window (commands, a declined command, a `skill_graph` query); a turn holding one private and one ordinary pinned note, where the model gave the ordinary one and said the other was withheld; and a `script` tool turn that returned the right number on its fourth attempt at the arguments. Still not run: any keyed pooled provider, and a reviewer check on a real turn.
 
 ## Left open
 

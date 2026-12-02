@@ -10,20 +10,20 @@ Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.
 
 | Doc | Covers | Tests | Live | Reviewed |
 | --- | --- | --- | --- | --- |
-| [privacy-boundary](privacy-boundary.md) | Private memory, sealed replies, who may receive what | yes | not recorded; audited 2026-10-30 | 2026-12-01 |
+| [privacy-boundary](privacy-boundary.md) | Private memory, sealed replies, who may receive what | yes | a non-Claude model was given one private and one ordinary pinned note on a real turn, 2026-12-02: it answered from the ordinary one and said the other was withheld. The `web-private` prompt: never. Audited 2026-10-30 | 2026-12-02 |
 | [consent-and-spend](consent-and-spend.md) | The one consent seam, the `always` answer, per-call spend holds, daily ceiling | yes | not recorded | 2026-12-01 |
 | [execution-and-web](execution-and-web.md) | Sandbox scopes, per-command consent, the web under private memory, page fetch, search, Browserbase | yes; sandbox tests run real commands | sandbox: yes (in tests). Per-command prompt and web-private prompt: never in the built app. Browserbase: never | 2026-12-01 |
 | [skill-graph](skill-graph.md) | The user's local repo and website graph as a tool: query, add, curate, the map window | yes, with a stub runner | `query` through the real executor and sandbox 2026-12-02 (outside the app, no model turn); `add_repo`, `curate` and the map window: never | 2026-12-02 |
 | [tiers-and-routing](tiers-and-routing.md) | Deep/quick/worker, self-triage, latency; one loop and the advisor mesh removed 2026-12-01 | yes | evals 2026-10-30 and 2026-10-31; mesh 2026-10-31 | 2026-12-01 |
-| [free-pool](free-pool.md) | Pooled free-tier providers, floors, failover, one key each | yes, against stand-in endpoints | keyless gateway: 2026-12-01 (one test call in the built app). Keyed providers: never, ids unconfirmed | 2026-12-01 |
+| [free-pool](free-pool.md) | Pooled free-tier providers, floors, failover, one key each | yes, against stand-in endpoints | keyless gateway: real turns with tool calls, 2026-12-01 and 2026-12-02. Keyed providers: never, ids unconfirmed | 2026-12-02 |
 | [reasoning-loop](reasoning-loop.md) | ReAct check, capability switches, auto-loop, reviewer checks | yes | reviewer checks: never | 2026-12-01 |
 | [subagents-and-research](subagents-and-research.md) | Roles, delegation, councils, best-first branching, experiments, research workers, citations | yes | not recorded; best-first branching: never | 2026-12-01 |
 | [context-and-caching](context-and-caching.md) | Cache-correct ordering, clearing in steps, compaction from a digest, strain | yes | cache rate seen in live evals; digest and stepped clearing: never | 2026-12-01 |
-| [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | not recorded | 2026-12-01 |
-| [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub | 2026-12-01 |
+| [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | the script tool ran on a real turn 2026-12-02 (free pool model); skills: not recorded | 2026-12-02 |
+| [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | three gaps worked and applied by the installed app on its own, 2026-12-01 and 2026-12-02; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub | 2026-12-01 |
 | [side-panel](side-panel.md) | Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download | no | built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out | 2026-12-01 |
 | [interface-tests](interface-tests.md) | The run that opens the built app and drives it; the IPC guard and its tests | yes (the guard); the interface run is itself the test | scratch profile in the built app, 2026-12-02 | 2026-12-02 |
-| [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; no real turn | 2026-12-01 |
+| [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; two real turns 2026-12-02 (free pool model) | 2026-12-02 |
 | [measuring](measuring.md) | The eval harness and what its numbers can and cannot say | thin | 2026-10-30, 2026-10-31 | 2026-12-01 |
 | [conventions](conventions.md) | The hard rules, in full | partly (each rule's own tests) | n/a | 2026-12-01 |
 | [core-beliefs](core-beliefs.md) | The principles the rules come from | n/a | n/a | 2026-12-01 |

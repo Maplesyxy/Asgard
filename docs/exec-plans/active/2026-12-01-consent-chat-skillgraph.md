@@ -1,6 +1,6 @@
 # Web consent under private memory, per-command consent, chats like Claude, the skill graph (2026-12-01)
 
-> Status: **active**. Code written and tested; nothing exercised in the built app yet.
+> Status: **active**. Committed (`77c2873`) and exercised in the built app on 2026-12-02 except for one thing: a fetch on a Claude turn holding private memory, which needs the installed app and its key.
 
 ## Goal
 
@@ -33,8 +33,8 @@ Not chosen: a separate consent kind per fetch with no per-turn memory (ten promp
 - [x] Renderer: dialog removed, instant new chat, project picker, sorted and grouped list, project filter, rail button, settings field. Verified: `tsc`, prettier, smoke boot. Not asserted by a renderer test (none exist; tracked).
 - [x] Main: three-button dialog for `run-command`; skill graph window.
 - [x] Docs: execution-and-web, privacy-boundary, consent-and-spend, new skill-graph design doc, index rows, quality score, debt tracker.
-- [ ] Exercise in the built app: one fetch on a turn with private memory in context; one command prompt with "always"; open the graph window; one `skill_graph query` turn.
-- [ ] Commit (shared tree with another session on branch `pool-prune-finish`: stage by path and hunk only).
+- [ ] Exercise in the built app: one fetch on a turn with private memory in context; one command prompt with "always"; open the graph window; one `skill_graph query` turn. Done 2026-12-02 on a scratch profile, on the keyless pool model: the command prompt was raised by a real turn with the three buttons and the designed detail text, "always" stopped the prompt for the next command and "Don't" stopped the command (the native dialog was replaced by a recorder, so nobody has looked at it); the graph window opens (`npm run test:ui`); a model called `skill_graph` with a query and listed five entries. Not done: the fetch with private memory, which only a Claude turn can reach.
+- [x] Commit. `77c2873` on 2026-12-01.
 
 ## Decision log
 
@@ -58,5 +58,5 @@ Not run: the real graph tools from the app, the three-button dialog, a web-priva
 
 ## Left open
 
-- Renderer still has no interaction tests (tracker #16).
+- The renderer got its first interaction tests on 2026-12-02 (`npm run test:ui`).
 - The skill graph's `add_repo.py` needs `gh` on the PATH and SkillSpector installed; the tool reports both plainly but cannot install them.
