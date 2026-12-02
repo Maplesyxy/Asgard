@@ -1,5 +1,9 @@
 import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { Readable } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { Attachment } from "../shared/types";
 /**
  * Reading the web. Fetching is done here in main, never in the renderer, and
@@ -146,14 +150,20 @@ export function allowedUrl(raw: string) {
  * out, and every address the name resolves to has to be public -- one bad
  * answer in a round-robin set is enough.
  *
- * This narrows DNS rebinding rather than closing it. Node's fetch resolves
- * the name again itself, so between this check and that request the answer
- * can change; pinning the validated address would mean replacing undici's
- * lookup, which is a larger change than this. Stated rather than implied.
+ * The addresses that passed are returned, and `fetchPage` connects to one of
+ * them and to nothing else (`pinnedFetch`). Checking a name and then letting
+ * the HTTP client resolve it again leaves a gap in which the answer can
+ * change, which is what DNS rebinding is.
  */
 export async function resolvesPublic(hostname: string) {
   const bare = hostname.replace(/^\[|\]$/g, "");
-  if (isIP(bare)) return { ok: !privateAddress(hostname) as boolean };
+  if (isIP(bare))
+    return privateAddress(hostname)
+      ? {
+          ok: false,
+          reason: `${hostname} is on this machine or a private network.`,
+        }
+      : { ok: true, addresses: [bare] };
   let addrs: { address: string }[];
   try {
     addrs = await lookup(bare, { all: true, verbatim: true });
@@ -166,7 +176,85 @@ export async function resolvesPublic(hostname: string) {
       ok: false,
       reason: `${hostname} resolves to ${bad.address}, which is on this machine or a private network.`,
     };
-  return { ok: true as boolean };
+  if (!addrs.length)
+    return { ok: false, reason: `${hostname} does not resolve.` };
+  return { ok: true, addresses: addrs.map((a) => a.address) };
+}
+export type Resolved = { ok: boolean; reason?: string; addresses?: string[] };
+/**
+ * One request to a URL, connected to `address` and to nothing else.
+ *
+ * The name in the URL is not resolved again: the socket's lookup answers
+ * with the address that was already validated, whatever DNS says by now.
+ * The `Host` header and the TLS server name stay the URL's own host, so
+ * virtual hosting and certificate checks work as they would have. Redirects
+ * are never followed here; the caller checks each hop itself.
+ *
+ * This is node:http rather than `fetch` because the built-in fetch offers no
+ * supported way to fix the address without importing its internals.
+ */
+export function pinnedFetch(
+  target: string,
+  address: string,
+  init: { signal?: AbortSignal; headers?: Record<string, string> } = {},
+): Promise<Response> {
+  const url = new URL(target);
+  const family = isIP(address);
+  if (!family) return Promise.reject(new Error("Not an address: " + address));
+  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  return new Promise<Response>((resolve, reject) => {
+    const req = send(
+      url,
+      {
+        method: "GET",
+        signal: init.signal,
+        headers: {
+          ...init.headers,
+          "accept-encoding": "gzip, deflate, br",
+        },
+        // Called for the URL's host; answers with the pinned address in both
+        // of the shapes Node asks for.
+        lookup: (_host, options, done) => {
+          const all = typeof options === "object" && options?.all;
+          if (all) (done as any)(null, [{ address, family }]);
+          else (done as any)(null, address, family);
+        },
+      },
+      (res) => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(res.headers))
+          for (const v of Array.isArray(value) ? value : [value])
+            if (v !== undefined) headers.append(name, v);
+        const status = res.statusCode ?? 0;
+        const encoding = String(res.headers["content-encoding"] ?? "")
+          .trim()
+          .toLowerCase();
+        const decoded =
+          encoding === "gzip" || encoding === "x-gzip"
+            ? res.pipe(createGunzip())
+            : encoding === "deflate"
+              ? res.pipe(createInflate())
+              : encoding === "br"
+                ? res.pipe(createBrotliDecompress())
+                : res;
+        // A reader that stops early (the byte cap) ends the transfer.
+        decoded.on("close", () => res.destroy());
+        decoded.on("error", () => res.destroy());
+        const bodiless = status === 204 || status === 304 || status < 200;
+        if (bodiless) res.resume();
+        resolve(
+          new Response(
+            bodiless
+              ? null
+              : (Readable.toWeb(decoded) as unknown as ReadableStream),
+            { status: status >= 200 && status <= 599 ? status : 502, headers },
+          ),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 /**
  * Read a response body, stopping at `limit` bytes rather than after them.
@@ -259,8 +347,18 @@ export interface Fetched {
 }
 export async function fetchPage(
   raw: string,
-  fetcher: typeof fetch = fetch,
+  /**
+   * A stand-in for the network, for tests. Left out, each hop is requested
+   * with `pinnedFetch` at an address the resolver has just validated.
+   */
+  fetcher?: typeof fetch,
+  net: {
+    resolve?: (hostname: string) => Promise<Resolved>;
+    connect?: typeof pinnedFetch;
+  } = {},
 ): Promise<Fetched> {
+  const resolve = net.resolve ?? resolvesPublic;
+  const connect = net.connect ?? pinnedFetch;
   const checked = allowedUrl(raw);
   if (!checked.ok) throw new Error(checked.reason);
   const controller = new AbortController();
@@ -278,20 +376,32 @@ export async function fetchPage(
     for (let hop = 0; ; hop++) {
       // Every hop, not just the first: the lexical check passes a public name
       // and the lookup is what catches one aimed at a private address.
-      const dns = await resolvesPublic(new URL(target).hostname);
+      const dns = await resolve(new URL(target).hostname);
       if (!dns.ok)
         throw new Error(
           hop === 0
             ? `That URL is not fetchable: ${dns.reason}`
             : `That URL redirected to an address that is not fetchable: ${dns.reason}`,
         );
-      response = await fetcher(target, {
-        signal: controller.signal,
-        redirect: "manual",
-        headers: {
-          accept: "text/html,text/plain,text/markdown,application/json",
-        },
-      });
+      const headers = {
+        accept: "text/html,text/plain,text/markdown,application/json",
+      };
+      // The name is resolved once per hop, above, and the request goes to an
+      // address from that answer. Asking the client to resolve it again is
+      // the gap DNS rebinding uses.
+      const address = dns.addresses?.[0];
+      if (!fetcher && !address)
+        throw new Error("That URL is not fetchable: it did not resolve.");
+      response = fetcher
+        ? await fetcher(target, {
+            signal: controller.signal,
+            redirect: "manual",
+            headers,
+          })
+        : await connect(target, address!, {
+            signal: controller.signal,
+            headers,
+          });
       const location = response.headers.get("location");
       if (response.status < 300 || response.status >= 400 || !location) break;
       if (hop >= WEB_LIMITS.redirects)
