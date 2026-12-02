@@ -2,12 +2,13 @@
 
 Everything known to be wrong, missing or unverified, in one place. An item leaves this file when it is fixed and the fix is verified, with the date, or when it is decided not to do it, with the reason.
 
-Add to it the moment you notice something you are not fixing now. Say what would settle it: a debt nobody can tell is paid stays forever.
+The rows are data in [tech-debt.json](tech-debt.json); the two tables below are written from it by `npm run docs`. Add an entry there the moment you notice something you are not fixing now, with the next free number, and never reuse a number. Say what would settle it: a debt nobody can tell is paid stays forever.
 
 ## Open
 
 "Since" is the date of the plan or note an item was taken from. For #9 to #14 that date is approximate: they were carried over from notes rather than from a dated plan.
 
+<!-- generated:start open: `npm run docs` writes this table from docs/exec-plans/tech-debt.json. Edit the data, not the table. -->
 | # | Since | Domain | The debt | What would settle it |
 | --- | --- | --- | --- | --- |
 | 1 | 2026-09-25 | Providers | The DeepSeek adapter has never answered a live call: its only four rows in the installed app's ledger, all from 2026-09-26, are transport errors, and no DeepSeek key is stored. (The rest of milestones M3 and M4 of the [initial build](completed/2026-09-25-initial-build.md) was ticked from that ledger on 2026-12-02.) | Store a DeepSeek key and send one turn, or remove the provider |
@@ -35,9 +36,11 @@ Add to it the moment you notice something you are not fixing now. Say what would
 | 26 | 2026-12-01 | Renderer | A session's project is fixed at creation, so the picker moves an empty chat by deleting and recreating it; a chat with messages cannot change project. Partly paid 2026-12-02: `Store.setProject` moves a conversation, with or without messages, and is tested. Nothing calls it yet | A `setProject` handler in main and on the bridge, and the picker calling it instead of delete-and-recreate |
 | 27 | 2026-12-01 | Attachments | Inside a .zip, images and PDFs are still not read (archives are text-only by design), so an archive of only those is skipped with a reason telling the user to attach them directly. Legacy binary Office files (.doc, .xls, .ppt) and OpenDocument files are not read at all. Excel dates come through as serial numbers because number formats are not applied | Decide whether archive members may become media blocks under `totalMedia`; a reader for each further format with a fixture test; apply date formats from `xl/styles.xml` |
 | 29 | 2026-12-01 | Context | `condense()` has run on fixtures, on logs from this checkout, and once (2026-12-02) through the real engine, sandbox executor and store with a scripted model: `ls -la` over 420 files went 6,194 to 156 tokens and its re-run to an 18-token marker, both originals filed. No turn driven by a real model has had its output condensed (the keyless pool model looped on tool calls and timed out; the Anthropic key is only in the installed app), so rounds per task and digest-call count are unmeasured. The `script` tool's per-call results are not condensed | An execution-heavy eval suite that reports digest calls, tok/task and s/task with the rules on and off; then condense `script` call results too |
+<!-- generated:end open -->
 
 ## Closed
 
+<!-- generated:start closed: written from the same file. -->
 | Since | Closed | The debt | How |
 | --- | --- | --- | --- |
 | 2026-12-01 | 2026-12-02 | The renderer had no interaction tests; the strain note had never been seen rendered | `npm run test:ui` drives the built app on a scratch profile: the bridge, argument validation, Settings and its save, a seeded conversation, the strain note and the side panel (22 checks). It is not part of `npm test`, and it covers no streamed reply and no native dialog |
@@ -50,3 +53,4 @@ Add to it the moment you notice something you are not fixing now. Say what would
 | 2026-12-01 | 2026-12-01 | An old installed build crashed every screen with a raw schema error on settings a newer build had written | `SettingsStore.get` now names the cause and stops without changing anything; a current installer was built |
 | 2026-10-30 | 2026-12-02 | DNS rebinding was narrowed, not closed: the name was validated and then `fetch` resolved it again (#12) | Each hop is requested by `pinnedFetch` at an address from the answer that was checked. Tests: a name that would answer private the second time is resolved once and connected to at its first address; a loopback server is reached under a name that cannot resolve. Not yet run against a public site from the app |
 | 2026-12-01 | 2026-12-02 | In a fresh worktree `npm test` failed the doc-drift test, because the docs name the gitignored `outputs/installer/` (#28) | `docDrift` asks git whether a missing path is ignored and does not report it. Tested on a temporary repository, and the suite was run in a worktree with the folder removed |
+<!-- generated:end closed -->

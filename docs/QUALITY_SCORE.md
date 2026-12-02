@@ -2,6 +2,8 @@
 
 A grade for each product domain and each architectural layer, with the evidence behind it and the gap that holds it down. The point is to see at a glance where the next hour is best spent, and to watch the grades move.
 
+The grades, their evidence and the trend are data in [quality.json](quality.json); the three tables below are written from it by `npm run docs`. Change the data, then run it.
+
 ## How a grade is given
 
 The grade is mechanical, so two people (or two agents) reading the same evidence give the same letter.
@@ -19,6 +21,7 @@ The grade is mechanical, so two people (or two agents) reading the same evidence
 
 Assessed 2026-12-01, from reading the code, the tests and the execution plans. This is a first pass by the agent that restructured the docs, not an audit.
 
+<!-- generated:start domains: `npm run docs` writes this table from docs/quality.json. Edit the data, not the table. -->
 | Domain | Grade | Evidence | What holds it down |
 | --- | --- | --- | --- |
 | Privacy boundary | **B** | ~23 test titles; security audit 2026-10-30 closed the holes it found and added tests naming each; on 2026-12-02 a non-Claude model on a real turn was given one private and one ordinary pinned note, answered from the ordinary one and said the other was withheld | The `web-private` prompt has never been raised by a real turn (tracked) |
@@ -38,9 +41,11 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | Headless | **B** | 4 tests; health, token, Origin refusal and exit-on-parent-death probed live 2026-12-01; two real turns sent through it 2026-12-02, one of them a command correctly refused | Nothing consumes it yet (tracked) |
 | Measuring (evals) | **C** | 3 test titles for the grader; two live runs | Two small suites; the first is at the ceiling for every configuration |
 | Packaging | **B** | `npm run dist` produced `Asgard-2026.12.1-arm64.dmg` on 2026-12-01; smoke boot passes | Unsigned and not notarized; no check that an installed build is not older than the data it opens beyond the message added 2026-12-01 |
+<!-- generated:end domains -->
 
 ## Architectural layers
 
+<!-- generated:start layers: `npm run docs` writes this table from docs/quality.json. Edit the data, not the table. -->
 | Layer | Grade | Evidence | What holds it down |
 | --- | --- | --- | --- |
 | `src/shared` (schemas, types) | **B** | Every IPC argument and every setting passes through these schemas; migrations tested in both directions | Strict settings schema makes an older build unable to read a newer config (now a clear message, still a stop) |
@@ -50,9 +55,11 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | `src/main/index.ts` (IPC, window, consent dialog) | **B** | The sender and argument guard is its own module with 6 tests; the interface run sends bad arguments through the real handlers and sees them refused; the consent dialog's contents were recorded from real turns on 2026-12-02 | The window, the consent dialog itself and the save and pop-out handlers are exercised only by running the app; nobody has looked at the three-button dialog (tracked) |
 | `src/preload` | **B** | The interface run asserts the bridge is exactly the methods the `API` type declares and that no Node global reaches the page | Asserted only by `npm run test:ui`, which is not part of `npm test` |
 | `src/renderer` | **C** | `npm run test:ui`: 22 checks in the built app on a scratch profile (Settings and its save, a seeded conversation, the strain note, the side panel) | Not part of `npm test`; no streamed reply, no native dialog, no memory browser, usage page, attachments or dark theme; it asserts on class names |
+<!-- generated:end layers -->
 
 ## Trend
 
+<!-- generated:start trend: `npm run docs` writes this table from docs/quality.json. Edit the data, not the table. -->
 | Date | Change |
 | --- | --- |
 | 2026-12-02 | Web fetch: DNS rebinding closed by pinning each hop to its validated address, run live. Skills: 1 test to 11 and a link-following bug fixed, still C with no live use. Store: first-build databases tested. |
@@ -61,6 +68,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | 2026-12-01 | Free pool C to B: keyless gateway exercised live, Settings card seen rendered and working. |
 | 2026-12-01 | Doc gardening added under self-improvement (still C: scan tested and run on this repository, no agent run). |
 | 2026-12-01 | First scoring. Added domains: free pool (C), headless (B). Context and caching held at B with new untested-live parts. |
+<!-- generated:end trend -->
 
 ## Raising a grade
 

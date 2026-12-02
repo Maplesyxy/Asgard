@@ -1,7 +1,9 @@
 // Writes the parts of the knowledge base that are derived from data, so
 // nobody edits the same fact in two places:
 //
-//   docs/design-docs/index.md   the catalogue, from each design doc's front matter
+//   docs/design-docs/index.md              the catalogue, from each design doc's front matter
+//   docs/exec-plans/tech-debt-tracker.md   open and closed debt, from docs/exec-plans/tech-debt.json
+//   docs/QUALITY_SCORE.md                  grades and trend, from docs/quality.json
 //
 // `npm run docs` rewrites them. `npm run docs -- --check` changes nothing and
 // exits 1 when a committed file differs from what would be written, which is
@@ -88,6 +90,61 @@ const outputs = new Map();
       file,
     ),
   );
+}
+
+// --- the debt tracker and the quality score ------------------------------------------
+// Their rows are data: numbered, dated, sorted and counted by scripts and
+// agents alike. The Markdown keeps the prose around them and is rendered.
+{
+  const debt = JSON.parse(read("docs/exec-plans/tech-debt.json"));
+  const numbers = debt.open.map((d) => d.n);
+  if (new Set(numbers).size !== numbers.length)
+    throw new Error("tech-debt.json: two open items share a number");
+  const file = "docs/exec-plans/tech-debt-tracker.md";
+  let text = fill(
+    read(file),
+    "open",
+    table(
+      ["#", "Since", "Domain", "The debt", "What would settle it"],
+      debt.open.map((d) => [d.n, d.since, d.domain, d.debt, d.settle]),
+    ),
+    file,
+  );
+  text = fill(
+    text,
+    "closed",
+    table(
+      ["Since", "Closed", "The debt", "How"],
+      debt.closed.map((d) => [d.since, d.closed, d.debt, d.how]),
+    ),
+    file,
+  );
+  outputs.set(file, text);
+}
+{
+  const quality = JSON.parse(read("docs/quality.json"));
+  const graded = (rows, label) =>
+    table(
+      [label, "Grade", "Evidence", "What holds it down"],
+      rows.map((r) => {
+        if (!/^[ABCD]$/.test(r.grade))
+          throw new Error(`quality.json: ${r.name} has no grade A to D`);
+        return [r.name, `**${r.grade}**`, r.evidence, r.holds];
+      }),
+    );
+  const file = "docs/QUALITY_SCORE.md";
+  let text = fill(read(file), "domains", graded(quality.domains, "Domain"), file);
+  text = fill(text, "layers", graded(quality.layers, "Layer"), file);
+  text = fill(
+    text,
+    "trend",
+    table(
+      ["Date", "Change"],
+      quality.trend.map((t) => [t.date, t.change]),
+    ),
+    file,
+  );
+  outputs.set(file, text);
 }
 
 let stale = 0;

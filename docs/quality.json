@@ -1,0 +1,176 @@
+{
+  "domains": [
+    {
+      "name": "Privacy boundary",
+      "grade": "B",
+      "evidence": "~23 test titles; security audit 2026-10-30 closed the holes it found and added tests naming each; on 2026-12-02 a non-Claude model on a real turn was given one private and one ordinary pinned note, answered from the ordinary one and said the other was withheld",
+      "holds": "The `web-private` prompt has never been raised by a real turn (tracked)"
+    },
+    {
+      "name": "Consent and spend",
+      "grade": "B",
+      "evidence": "~16 test titles; holds and per-call ceilings tested",
+      "holds": "Non-Anthropic providers ship unpriced, so the ceilings cannot bind them (tracked)"
+    },
+    {
+      "name": "Execution sandbox",
+      "grade": "B",
+      "evidence": "~22 test titles, including ones that run real commands against the real sandbox and assert on exit codes",
+      "holds": "Allow-by-default profile, weaker than a container, by necessity on macOS (stated in the doc)"
+    },
+    {
+      "name": "Web fetch and search",
+      "grade": "B",
+      "evidence": "~27 test titles; every redirect hop and special-use range tested; each hop now connects to the address that was validated, so a name cannot answer differently the second time (2026-12-02), and that fetcher was run against four public sites and two refused addresses the same day",
+      "holds": "Search has no recorded live run; the fetcher has not been called from a turn in the app since it was rewritten"
+    },
+    {
+      "name": "Browserbase fetcher",
+      "grade": "C",
+      "evidence": "4 test titles",
+      "holds": "Never called live; redirect validation waits on the live 3xx contract (tracked)"
+    },
+    {
+      "name": "Tiers and routing",
+      "grade": "B",
+      "evidence": "~12 test titles; live evals 2026-10-30 and 2026-10-31 (23 tasks x 3 runs)",
+      "holds": "The eval suites are small and mostly substring-graded (tracked)"
+    },
+    {
+      "name": "Free pool",
+      "grade": "B",
+      "evidence": "14 tests against stand-in endpoints (ranking, floors, failover, cooldowns, sticky sessions); the keyless gateway has carried real turns with tool calls (2026-12-01 in the installed app, 2026-12-02 on scratch profiles) and the Settings card is asserted by the interface run",
+      "holds": "No keyed provider has been called; their model ids are another project's list from 2026-11-23 (tracked)"
+    },
+    {
+      "name": "Reasoning loop and checks",
+      "grade": "C",
+      "evidence": "ReAct check, loop hints, auto-loop stops and reviewer checks all tested",
+      "holds": "Reviewer checks never run on a real turn; the ReAct check accepts any text over two characters (tracked)"
+    },
+    {
+      "name": "Subagents, councils, research",
+      "grade": "C",
+      "evidence": "~17 delegation and ~10 council test titles; hand-over tested",
+      "holds": "No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked)"
+    },
+    {
+      "name": "Context, caching, compaction",
+      "grade": "B",
+      "evidence": "~21 test titles; cache rate observed in live evals",
+      "holds": "Stepped clearing and digest compaction are new and tested only; server-side context editing is still the open item (tracked)"
+    },
+    {
+      "name": "Skills",
+      "grade": "C",
+      "evidence": "11 test titles: front matter, import from a folder, the prompt index, and a symbolic link out of the folder (which import used to follow, fixed 2026-12-02)",
+      "holds": "No skill has been recorded in use on a real turn; the rule that withholds a private skill is not covered"
+    },
+    {
+      "name": "Skill graph",
+      "grade": "B",
+      "evidence": "5 test titles with a stub runner; on 2026-12-02 `query` ran through the real executor and sandbox (which found and fixed a model-cache failure), a model called it on a real turn in the built app, and the map window opened in the interface run",
+      "holds": "`add_repo`, `curate` and `build_graph` have never run through the executor (tracked)"
+    },
+    {
+      "name": "Script tool",
+      "grade": "B",
+      "evidence": "7 test titles; one real turn on 2026-12-02 computed the right answer in the sandbox",
+      "holds": "That turn was on a weak free model, which needed four attempts at the arguments; no run on a Claude turn"
+    },
+    {
+      "name": "Self-improvement",
+      "grade": "B",
+      "evidence": "~11 test titles, including trial and rollback on a real temporary git repository; three gaps were worked, checked, reviewed and applied by the installed app on its own on 2026-12-01 and 2026-12-02",
+      "holds": "The coding agent runs with the user's permissions, not in an OS sandbox; a build that cannot start is not caught; doc gardening and its pull requests have never run for real (all tracked)"
+    },
+    {
+      "name": "Headless",
+      "grade": "B",
+      "evidence": "4 tests; health, token, Origin refusal and exit-on-parent-death probed live 2026-12-01; two real turns sent through it 2026-12-02, one of them a command correctly refused",
+      "holds": "Nothing consumes it yet (tracked)"
+    },
+    {
+      "name": "Measuring (evals)",
+      "grade": "C",
+      "evidence": "3 test titles for the grader; two live runs",
+      "holds": "Two small suites; the first is at the ceiling for every configuration"
+    },
+    {
+      "name": "Packaging",
+      "grade": "B",
+      "evidence": "`npm run dist` produced `Asgard-2026.12.1-arm64.dmg` on 2026-12-01; smoke boot passes",
+      "holds": "Unsigned and not notarized; no check that an installed build is not older than the data it opens beyond the message added 2026-12-01"
+    }
+  ],
+  "layers": [
+    {
+      "name": "`src/shared` (schemas, types)",
+      "grade": "B",
+      "evidence": "Every IPC argument and every setting passes through these schemas; migrations tested in both directions",
+      "holds": "Strict settings schema makes an older build unable to read a newer config (now a clear message, still a stop)"
+    },
+    {
+      "name": "`src/main/store.ts`",
+      "grade": "B",
+      "evidence": "Real in-memory SQLite in every test; a database built from the first build's own statements opens, keeps its rows and gains the later tables and columns",
+      "holds": "The one real migration (`summary_stale`, 2026-12-02) has not been run on a copy of the real data file; nothing reads that flag yet (tracked)"
+    },
+    {
+      "name": "`src/main/engine.ts`",
+      "grade": "B",
+      "evidence": "The bulk of the 284 tests",
+      "holds": "5,200 lines in one file; a turn's tool events are not stored, so a trajectory cannot be replayed after the fact (tracked)"
+    },
+    {
+      "name": "`src/main/providers.ts`, `pool.ts`",
+      "grade": "B",
+      "evidence": "Transport tests through an injected `fetch`; pool logic is pure and tested alone",
+      "holds": "Anthropic SDK is 0.78, a major version behind (tracked)"
+    },
+    {
+      "name": "`src/main/index.ts` (IPC, window, consent dialog)",
+      "grade": "B",
+      "evidence": "The sender and argument guard is its own module with 6 tests; the interface run sends bad arguments through the real handlers and sees them refused; the consent dialog's contents were recorded from real turns on 2026-12-02",
+      "holds": "The window, the consent dialog itself and the save and pop-out handlers are exercised only by running the app; nobody has looked at the three-button dialog (tracked)"
+    },
+    {
+      "name": "`src/preload`",
+      "grade": "B",
+      "evidence": "The interface run asserts the bridge is exactly the methods the `API` type declares and that no Node global reaches the page",
+      "holds": "Asserted only by `npm run test:ui`, which is not part of `npm test`"
+    },
+    {
+      "name": "`src/renderer`",
+      "grade": "C",
+      "evidence": "`npm run test:ui`: 22 checks in the built app on a scratch profile (Settings and its save, a seeded conversation, the strain note, the side panel)",
+      "holds": "Not part of `npm test`; no streamed reply, no native dialog, no memory browser, usage page, attachments or dark theme; it asserts on class names"
+    }
+  ],
+  "trend": [
+    {
+      "date": "2026-12-02",
+      "change": "Web fetch: DNS rebinding closed by pinning each hop to its validated address, run live. Skills: 1 test to 11 and a link-following bug fixed, still C with no live use. Store: first-build databases tested."
+    },
+    {
+      "date": "2026-12-02",
+      "change": "Renderer D to C, `index.ts` and preload C to B: first interface run and guard tests. Skill graph, script tool and self-improvement C to B: each exercised for real (the skill graph run found a bug, fixed the same day; so did the first declined command). Privacy boundary, free pool and headless held at B with live evidence added. Reasoning loop, subagents, Browserbase and measuring are still C: each needs a Claude turn in the installed app or a key that is not on this machine."
+    },
+    {
+      "date": "2026-12-01",
+      "change": "Skill graph added (C). Execution sandbox and web held at B: the trust-once gate became a per-command prompt with `always`, and the web under private memory asks instead of refusing; both tested, neither seen in the built app yet. Renderer: new-chat dialog removed, chats sorted by activity and grouped by recency, project filter and picker; still D, no renderer test."
+    },
+    {
+      "date": "2026-12-01",
+      "change": "Free pool C to B: keyless gateway exercised live, Settings card seen rendered and working."
+    },
+    {
+      "date": "2026-12-01",
+      "change": "Doc gardening added under self-improvement (still C: scan tested and run on this repository, no agent run)."
+    },
+    {
+      "date": "2026-12-01",
+      "change": "First scoring. Added domains: free pool (C), headless (B). Context and caching held at B with new untested-live parts."
+    }
+  ]
+}

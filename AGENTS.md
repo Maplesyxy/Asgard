@@ -55,11 +55,11 @@ The full text and the reasons are in [conventions](docs/design-docs/conventions.
 
 ## How to work here
 
-- **Before changing a domain**, read its design doc. They record what was tried and failed, which is usually the thing about to be tried again.
+- **Before changing a domain**, read the Rules section of its design doc and the `AGENTS.md` in the folder you are editing. The doc's History link records what was tried and failed, which is usually the thing about to be tried again.
 - **Small change**: no plan file. Say what and why in the commit.
 - **Anything multi-step, risky or spanning domains**: write an execution plan in `docs/exec-plans/active/` first, keep its progress and decision log current as you go, and move it to `completed/` when it is done and verified. Format in [docs/PLANS.md](docs/PLANS.md).
-- **When behaviour changes, the doc changes in the same commit.** Update the design doc, its row in [the index](docs/design-docs/index.md) (verification status and date), and the domain's grade in [QUALITY_SCORE](docs/QUALITY_SCORE.md) if it moved.
-- **When you find something wrong that you are not fixing now**, add it to the [tech-debt tracker](docs/exec-plans/tech-debt-tracker.md) with what would settle it.
+- **When behaviour changes, the doc changes in the same commit.** Update the design doc: its rule line if a rule moved, how it works, and the `tests`, `live` and `reviewed` lines in its front matter. Change the domain's grade in `docs/quality.json` if it moved. Then `npm run docs`, which writes [the index](docs/design-docs/index.md), [QUALITY_SCORE](docs/QUALITY_SCORE.md) and the debt tracker; `npm test` fails if they are out of date.
+- **When you find something wrong that you are not fixing now**, add it to `docs/exec-plans/tech-debt.json` with what would settle it (it renders as the [tech-debt tracker](docs/exec-plans/tech-debt-tracker.md)).
 - **Say what was verified and how.** "Tests pass" and "exercised live on a date" are different claims, and the index keeps them apart. Do not tick a milestone without the evidence written beside it.
 - **A doc-gardening pass runs weekly** (`docGardenDays`): a scan with no model for docs that name code or paths that are gone, or whose code changed after their Reviewed date. What it finds becomes a docs-only proposal. ([self-improvement](docs/design-docs/self-improvement.md))
 - **Do not grow this file.** A new rule goes in the design doc it belongs to; this file gets a pointer at most. `npm test` fails if it passes 130 lines or if a link in it is dead.
