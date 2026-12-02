@@ -1,6 +1,13 @@
+---
+description: Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download
+covers: [src/renderer/main.tsx, src/renderer/style.css, src/main/index.ts]
+tests: no
+live: built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out
+reviewed: 2026-12-01
+---
 # Side panel
 
-Verification status and last review: see [index.md](index.md). Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `SavedNotes`, `fences`), src/renderer/style.css, src/main/index.ts (the `saveText` and `popOut` handlers).
+Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `SavedNotes`, `fences`), src/renderer/style.css, src/main/index.ts (the `saveText` and `popOut` handlers).
 
 ## Rules
 

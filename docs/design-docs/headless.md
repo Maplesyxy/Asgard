@@ -1,6 +1,13 @@
+---
+description: The loopback port, its token and what it cannot approve
+covers: [src/main/headless.ts, src/main/index.ts]
+tests: yes
+live: health, auth and exit-on-parent probed 2026-12-01; two real turns 2026-12-02 (free pool model)
+reviewed: 2026-12-02
+---
 # Headless
 
-Verification status and last review: see [index.md](index.md). Code: src/main/headless.ts, src/main/index.ts.
+Code: src/main/headless.ts, src/main/index.ts.
 
 ## Rules
 

@@ -1,6 +1,13 @@
+---
+description: Skill nodes, the sandboxed script tool
+covers: [src/main/skills.ts, src/main/script.ts]
+tests: yes: skills have their own file (front matter, import, links, the index); script tool as before
+live: the script tool ran on a real turn 2026-12-02 (free pool model); skills: not recorded
+reviewed: 2026-12-02
+---
 # Skills and programmatic tool calling
 
-Verification status and last review: see [index.md](index.md). Code: src/main/skills.ts, src/main/script.ts.
+Code: src/main/skills.ts, src/main/script.ts.
 
 ## Rules
 

@@ -1,6 +1,13 @@
+---
+description: Roles, delegation, councils, best-first branching, experiments, research workers, citations
+covers: [src/main/engine.ts]
+tests: yes
+live: not recorded; best-first branching: never
+reviewed: 2026-12-01
+---
 # Subagents, councils and research workers
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`delegateTask`, `council`, `consult`, `explore`, `experiment`, `ideate`), docs/morse-branching-decision.md.
+Code: src/main/engine.ts (`delegateTask`, `council`, `consult`, `explore`, `experiment`, `ideate`), docs/morse-branching-decision.md.
 
 ## Rules
 

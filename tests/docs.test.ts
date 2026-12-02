@@ -115,3 +115,26 @@ test("every test a design doc's rules name exists", () => {
         if (!source.includes(`test("${m[1]}"`)) missing.push(`${f}: ${m[1]}`);
   assert.deepEqual(missing, []);
 });
+
+// --- what is generated stays generated ------------------------------------------------
+import { spawnSync } from "node:child_process";
+test("the generated parts of the knowledge base match their data: run `npm run docs`", () => {
+  const r = spawnSync(process.execPath, ["scripts/docs.mjs", "--check"], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+});
+
+import { DOC_PATHS } from "../src/main/improve";
+test("a doc-gardening run may tend the rules kept beside the code, and still no code", () => {
+  for (const file of NESTED_AGENTS) assert.ok(DOC_PATHS.test(file), file);
+  for (const file of [
+    "src/main/engine.ts",
+    "src/main/AGENTS.md.ts",
+    "tests/core.test.ts",
+    "scripts/docs.mjs",
+  ])
+    assert.ok(!DOC_PATHS.test(file), file);
+});

@@ -1,6 +1,13 @@
+---
+description: The eval harness and what its numbers can and cannot say
+covers: [evals/, scripts/eval.mjs, scripts/eval-live.cjs]
+tests: thin
+live: 2026-10-30, 2026-10-31
+reviewed: 2026-12-01
+---
 # Measuring
 
-Verification status and last review: see [index.md](index.md). Code: evals/, scripts/eval.mjs, scripts/eval-live.cjs.
+Code: evals/, scripts/eval.mjs, scripts/eval-live.cjs.
 
 ## Rules
 

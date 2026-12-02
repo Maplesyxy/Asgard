@@ -1,6 +1,13 @@
+---
+description: Gap ledger, worktree runs, proposals, trial and rollback, doc gardening
+covers: [src/main/improve.ts, src/main/engine.ts, src/main/index.ts]
+tests: yes
+live: three gaps worked and applied by the installed app on its own, 2026-12-01 and 2026-12-02; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub
+reviewed: 2026-12-01
+---
 # Self-improvement
 
-Verification status and last review: see [index.md](index.md). Code: src/main/improve.ts, src/main/engine.ts (`recordGap`), src/main/index.ts (boot check).
+Code: src/main/improve.ts, src/main/engine.ts (`recordGap`), src/main/index.ts (boot check).
 
 ## Rules
 

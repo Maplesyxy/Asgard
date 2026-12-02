@@ -1,6 +1,13 @@
+---
+description: ReAct check, capability switches, auto-loop, reviewer checks
+covers: [src/main/engine.ts, src/main/context.ts]
+tests: yes
+live: reviewer checks: never
+reviewed: 2026-12-01
+---
 # The reasoning loop and its checks
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/context.ts (`readOnlyCheck`).
+Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/context.ts (`readOnlyCheck`).
 
 ## Rules
 

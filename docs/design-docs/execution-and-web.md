@@ -1,6 +1,13 @@
+---
+description: Sandbox scopes, per-command consent, the web under private memory, page fetch, search, Browserbase
+covers: [src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browserbase.ts, src/main/engine.ts]
+tests: yes; sandbox tests run real commands
+live: sandbox: yes (in tests). Per-command prompt: raised by real turns in the built app 2026-12-02, its dialog answered by a recorder. Page fetch with pinned addresses: four public sites and two refused addresses, 2026-12-02. The web-private prompt and Browserbase: never
+reviewed: 2026-12-02
+---
 # Execution and the web
 
-Verification status and last review: see [index.md](index.md). Code: src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browserbase.ts, src/main/engine.ts (`runCommand`, `fetchUrl`, `search`).
+Code: src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browserbase.ts, src/main/engine.ts (`runCommand`, `fetchUrl`, `search`).
 
 ## Rules
 

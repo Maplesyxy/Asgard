@@ -1,6 +1,13 @@
+---
+description: Deep/quick/worker, self-triage, latency; one loop and the advisor mesh removed 2026-12-01
+covers: [src/main/engine.ts, src/main/providers.ts]
+tests: yes
+live: evals 2026-10-30 and 2026-10-31; mesh 2026-10-31
+reviewed: 2026-12-01
+---
 # Tiers and routing
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`route`, `answer`, `orchestrating`), src/main/providers.ts (`modelFor`, `priceFor`, the Anthropic transport).
+Code: src/main/engine.ts (`route`, `answer`, `orchestrating`), src/main/providers.ts (`modelFor`, `priceFor`, the Anthropic transport).
 
 ## Rules
 

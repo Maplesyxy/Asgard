@@ -1,6 +1,13 @@
+---
+description: The user's local repo and website graph as a tool: query, add, curate, the map window
+covers: [src/main/skillgraph.ts, src/main/engine.ts, src/main/index.ts]
+tests: yes, with a stub runner
+live: `query` through the real executor and sandbox 2026-12-02 (outside the app, no model turn); `add_repo`, `curate` and the map window: never
+reviewed: 2026-12-02
+---
 # The skill graph
 
-Verification status and last review: see [index.md](index.md). Code: src/main/skillgraph.ts, src/main/engine.ts (`SKILL_GRAPH`, `skillGraphTool`), src/main/index.ts (`openSkillGraph`).
+Code: src/main/skillgraph.ts, src/main/engine.ts (`SKILL_GRAPH`, `skillGraphTool`), src/main/index.ts (`openSkillGraph`).
 
 ## Rules
 

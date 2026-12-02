@@ -1,6 +1,13 @@
+---
+description: The hard rules, in full
+covers: []
+tests: partly (each rule's own tests)
+live: n/a
+reviewed: 2026-12-01
+---
 # Conventions
 
-Verification status and last review: see [index.md](index.md). Code: the whole tree.
+Code: the whole tree.
 
 ## Rules
 

@@ -1,6 +1,13 @@
+---
+description: The one consent seam, the `always` answer, per-call spend holds, daily ceiling
+covers: [src/main/engine.ts, src/main/index.ts]
+tests: yes
+live: not recorded
+reviewed: 2026-12-01
+---
 # Consent and spend
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`approve`, `withinBudget`), src/main/index.ts (`askUser`).
+Code: src/main/engine.ts (`approve`, `withinBudget`), src/main/index.ts (`askUser`).
 
 ## Rules
 

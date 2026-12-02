@@ -1,3 +1,10 @@
+---
+description: The principles the rules come from
+covers: []
+tests: n/a
+live: n/a
+reviewed: 2026-12-01
+---
 # Core beliefs
 
 The principles behind the rules. Each one was arrived at by getting it wrong first; the design doc named beside it has the story. When two of them pull against each other in a change, say so in the plan rather than quietly choosing.

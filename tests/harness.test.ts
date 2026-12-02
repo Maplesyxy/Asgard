@@ -1301,12 +1301,9 @@ function docRepo() {
   );
   put(
     "docs/design-docs/thing.md",
-    "# Thing\n\nCode: src/main/thing.ts.\n\n`clearOldResults` drops results past `KEEP_ROUNDS`.\n",
+    "---\ndescription: The thing\ncovers: [src/main/thing.ts]\ntests: yes\nlive: never\nreviewed: 2099-01-01\n---\n# Thing\n\nCode: src/main/thing.ts.\n\n`clearOldResults` drops results past `KEEP_ROUNDS`.\n",
   );
-  put(
-    "docs/design-docs/index.md",
-    "| Doc | Covers | Tests | Live | Reviewed |\n| --- | --- | --- | --- | --- |\n| [thing](thing.md) | The thing | yes | never | 2099-01-01 |\n",
-  );
+  put("docs/design-docs/index.md", "# Index\n\n[thing](thing.md)\n");
   put(
     "docs/exec-plans/completed/2020-01-01-old.md",
     "> Status: **completed**\n`goneForGood` lived in `src/main/removed.ts`.\n",
@@ -1323,11 +1320,7 @@ test("the scan finds a dead path, a dead name, and a doc older than its code", (
   const { repo, put } = docRepo();
   put(
     "docs/design-docs/thing.md",
-    "# Thing\n\nCode: src/main/thing.ts.\n\n`clearStaleResults` in `src/main/engine.ts` drops results past `KEEP_ROUNDS`. Plain words like `results` and `tool_choice` are not code names.\n",
-  );
-  put(
-    "docs/design-docs/index.md",
-    "| Doc | Covers | Tests | Live | Reviewed |\n| --- | --- | --- | --- | --- |\n| [thing](thing.md) | The thing | yes | never | 2020-01-01 |\n",
+    "---\ndescription: The thing\ncovers: [src/main/thing.ts]\ntests: yes\nlive: never\nreviewed: 2020-01-01\n---\n# Thing\n\nCode: src/main/thing.ts.\n\n`clearStaleResults` in `src/main/engine.ts` drops results past `KEEP_ROUNDS`. Plain words like `results` and `tool_choice` are not code names.\n",
   );
   const found = docDrift(repo).map(
     (d) => `${d.kind}: ${d.detail.split(";")[0]}`,

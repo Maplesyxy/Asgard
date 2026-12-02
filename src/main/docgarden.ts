@@ -17,8 +17,8 @@ import { join } from "node:path";
  * - a path in backticks that no longer exists;
  * - a code name in backticks (`Engine.clearStaleResults`, `CLEAR_STEP`) that
  *   appears nowhere in the source any more;
- * - a design doc whose code changed after the date the index says the doc
- *   was last read against it.
+ * - a design doc whose code changed after the date its front matter says it
+ *   was last read against that code.
  *
  * None of these proves a doc is wrong, and their absence does not prove it
  * right: a paragraph can describe behaviour that changed without naming
@@ -57,6 +57,31 @@ function walk(dir: string, keep: (f: string) => boolean, out: string[] = []) {
     } else if (keep(p)) out.push(p);
   }
   return out;
+}
+/**
+ * What a design doc says about itself, in the lines between the opening and
+ * closing `---`: the code it covers (files, or folders ending in a slash) and
+ * the day it was last read against that code.
+ */
+export function frontMatter(text: string): {
+  reviewed: string;
+  covers: string[];
+} {
+  const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 4) : -1;
+  const lines = end < 0 ? [] : text.slice(4, end).split("\n");
+  const value = (key: string) =>
+    lines
+      .find((l) => l.startsWith(key + ": "))
+      ?.slice(key.length + 2)
+      .trim() ?? "";
+  return {
+    reviewed: value("reviewed"),
+    covers: value("covers")
+      .replace(/^\[|\]$/g, "")
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean),
+  };
 }
 /** The documents that are meant to be true now. */
 export function livingDocs(repo: string) {
@@ -139,30 +164,20 @@ export function docDrift(repo: string): Drift[] {
     }
   }
   // Design docs whose code moved on after they were last read against it.
-  const indexFile = join(repo, "docs", "design-docs", "index.md");
-  if (existsSync(indexFile))
-    for (const row of readFileSync(indexFile, "utf8").split("\n")) {
-      const m =
-        /^\|\s*\[[^\]]+\]\(([a-z-]+\.md)\)\s*\|.*\|\s*(\d{4}-\d{2}-\d{2})\s*\|\s*$/.exec(
-          row,
-        );
-      if (!m) continue;
-      const [, file, reviewed] = m;
+  // Each doc says in its own front matter what it covers and when it was
+  // last reviewed; the index is generated from the same lines, so there is
+  // one place to change.
+  const designDir = join(repo, "docs", "design-docs");
+  if (existsSync(designDir))
+    for (const file of readdirSync(designDir).sort()) {
+      if (!file.endsWith(".md") || file === "index.md") continue;
       const doc = join("docs", "design-docs", file);
-      if (!existsSync(join(repo, doc))) continue;
-      const head = readFileSync(join(repo, doc), "utf8")
-        .split("\n")
-        .slice(0, 6);
-      const code = [
-        ...new Set(
-          head
-            .join(" ")
-            .match(/(?:src|evals|scripts)\/[\w./-]+\.(?:ts|tsx|mjs|cjs)/g) ??
-            [],
-        ),
-      ];
-      const newer = code
-        .map((f) => ({ f, at: lastChanged(repo, f) }))
+      const { reviewed, covers } = frontMatter(
+        readFileSync(join(repo, doc), "utf8"),
+      );
+      if (!reviewed || !/^\d{4}-\d{2}-\d{2}$/.test(reviewed)) continue;
+      const newer = covers
+        .map((f) => ({ f, at: lastChanged(repo, f.replace(/\/$/, "")) }))
         .filter((x) => x.at !== null && x.at > reviewed);
       if (newer.length)
         out.push({

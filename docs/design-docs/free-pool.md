@@ -1,6 +1,13 @@
+---
+description: Pooled free-tier providers, floors, failover, one key each
+covers: [src/main/pool.ts, src/main/providers.ts]
+tests: yes, against stand-in endpoints
+live: keyless gateway: real turns with tool calls, 2026-12-01 and 2026-12-02. Keyed providers: never, ids unconfirmed
+reviewed: 2026-12-02
+---
 # The free pool
 
-Verification status and last review: see [index.md](index.md). Code: src/main/pool.ts, src/main/providers.ts (`pooled`).
+Code: src/main/pool.ts, src/main/providers.ts (`pooled`).
 
 ## Rules
 

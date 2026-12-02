@@ -1,6 +1,13 @@
+---
+description: The run that opens the built app and drives it; the IPC guard and its tests
+covers: [scripts/ui-test.mjs, src/main/ipc.ts, tests/ipc.test.ts]
+tests: yes (the guard); the interface run is itself the test
+live: scratch profile in the built app, 2026-12-02
+reviewed: 2026-12-02
+---
 # Interface tests
 
-Verification status and last review: see [index.md](index.md). Code: scripts/ui-test.mjs, src/main/ipc.ts, tests/ipc.test.ts.
+Code: scripts/ui-test.mjs, src/main/ipc.ts, tests/ipc.test.ts.
 
 ## Rules
 

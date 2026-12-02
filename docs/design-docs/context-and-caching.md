@@ -1,6 +1,13 @@
+---
+description: Cache-correct ordering, standing rules listed and recalled by subject, clearing in steps, compaction from a digest, strain
+covers: [src/main/engine.ts, src/main/context.ts]
+tests: yes
+live: cache rate seen in live evals; rule recall run over a copy of the real memory 2026-12-02; digest and stepped clearing: never
+reviewed: 2026-12-02
+---
 # Context, caching and compaction
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`run`, `compact`, `clearStaleResults`, `context`), src/main/context.ts.
+Code: src/main/engine.ts (`run`, `compact`, `clearStaleResults`, `context`), src/main/context.ts.
 
 ## Rules
 

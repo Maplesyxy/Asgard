@@ -1,6 +1,13 @@
+---
+description: Private memory, sealed replies, who may receive what
+covers: [src/main/engine.ts, src/shared/types.ts]
+tests: yes
+live: a non-Claude model was given one private and one ordinary pinned note on a real turn, 2026-12-02: it answered from the ordinary one and said the other was withheld. The `web-private` prompt: never. Audited 2026-10-30
+reviewed: 2026-12-02
+---
 # The privacy boundary
 
-Verification status and last review: see [index.md](index.md). Code: src/main/engine.ts (`trusts`, `handlingPrivate`, `call`), src/shared/types.ts (`PRIVATE_SAFE`, `privateSafeRecipient`, `WITHHELD`).
+Code: src/main/engine.ts (`trusts`, `handlingPrivate`, `call`), src/shared/types.ts (`PRIVATE_SAFE`, `privateSafeRecipient`, `WITHHELD`).
 
 ## Rules
 
