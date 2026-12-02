@@ -1,6 +1,6 @@
 # Command output condensed by rules before any model (2026-12-01)
 
-> Status: **completed**. Implemented and tested the same day; measured on fixtures and on logs from this checkout, not yet on a live turn (tracker #29).
+> Status: **completed**. Implemented and tested the same day; measured on fixtures, on logs from this checkout, and on 2026-12-02 through the real engine and sandbox executor with a scripted model. Not yet on a turn driven by a real model (tracker #29).
 
 ## Goal
 
@@ -38,6 +38,17 @@ Against the old path: the 14,437-token container log would have gone to an Opus 
 - 2026-12-01: **Anchors are scored on signal lines only.** Counting every path meant a clean 200-crate build scored 4% survival and told the orchestrator to open the original. A path on a progress line is what collapsing is for.
 - 2026-12-01: **Leftover budget is spent in order.** A listing whose lines all score zero came back as head and tail only (389 tokens of a 7,574-token `ls`); it now fills to the limit in order, which is never worse than the old head-cut.
 - 2026-12-01: **The duplicate window holds originals.** Comparing a re-run with the condensed form of the first run missed the duplicate.
+
+## Through the real engine (2026-12-02)
+
+A scratch profile (execution on, home scope, workspace a 420-file folder under `~/Library/Caches`, `ls` allowlisted, no network) with the real `Executor` and `Store` and a scripted transport that asked for `ls -la src` twice:
+
+| call | sandbox | exit | run time | stdout before | after | rule | original filed |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| first | sandbox-exec | 0 | 3,631 ms (first run finds PATH) | 6,194 | 156 | collapse (`[×420 similar]`, count and last entry kept) | 289 lines, as a sidechain node |
+| second | sandbox-exec | 0 | 60 ms | 6,194 | 18 | duplicate marker | 289 lines |
+
+The whole turn took 3.8 s with no model latency. Both actions appear in `meta.actions` as ok. The same was tried through the headless port with the keyless pool as the model: the free Nemotron model made eight tool calls in thirty seconds without a usable command (the refusals are fast), then a five-minute call, and the pool went into cooldown; nothing was condensed because nothing ran. A real-model run needs a keyed provider, which only the installed app holds.
 
 ## Left open
 
