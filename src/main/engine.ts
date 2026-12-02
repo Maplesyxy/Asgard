@@ -48,6 +48,7 @@ import {
   mustMatch,
   readOnlyCheck,
   strain,
+  recallRules,
 } from "./context";
 import {
   MediaPart,
@@ -76,8 +77,25 @@ You are one loop: the model that writes the plan is the one that carries it out.
 Research: scale effort to the question. A single fact is yours alone, in three to ten tool calls. A comparison is two to four researcher delegates with ten to fifteen calls each, briefed in one batch. A broad question is more delegates with clearly divided facets. A brief has four parts -- the objective, the output format, which sources or tools to use, and the boundary of the facet -- because a short brief makes delegates duplicate each other and leave gaps. Start wide, then narrow. Sequential work (code, a chain of reasoning, anything where each step depends on the last) stays with you: delegation pays only for independent facets. Cite only pages that were fetched this conversation, by you or a delegate; a search snippet is not a source, and a check removes any citation nobody fetched before the user sees it.
 
 When the skill_graph tool is offered, the user keeps a local graph of vetted repositories and design-reference sites. Before building anything non-trivial, query it with what is being built, apply the closest entry's use_when note, and say which entry informed the approach. When the user points at a GitHub repository or a website as something to learn from, offer to add it: the add asks the user, and nothing is added unasked. After an add, read the triage it returns and curate the entry with a summary, three to eight reusable skills, a use_when note, caveats, the triage reasoning and a verdict. Never recommend or install an entry whose verdict is hold or fail.`;
-/** Follows ASTRO and the skills index; the approved rules come after it. */
-export const MEMORY_HEADER = "\n\nAPPROVED STANDING MEMORY:\n";
+/** The entry that lists the rules which are recalled rather than always on. */
+export const RULES_INDEX = "/rules";
+/**
+ * Follows ASTRO and the skills index; the approved rules come after it.
+ *
+ * Every rule loads into every turn, whatever the turn is about, so the
+ * header says a rule has a scope. Without it three rules written from study
+ * sessions ("end with concept-check questions and a proof exercise") were
+ * applied to a question about trading strategies.
+ */
+export const MEMORY_HEADER =
+  "\n\nAPPROVED STANDING MEMORY (each rule applies only to the kind of request it is about: a rule on how to teach or explain study material does not apply when the user asks for a task, a fact or advice, and a rule about one project does not apply to another):\n";
+/**
+ * Said to the model that draws preferences out of a finished conversation.
+ * What it writes becomes a proposed rule, and an approved rule is loaded
+ * into every later conversation, so it has to carry its own scope.
+ */
+export const PREFERENCE_SCOPE =
+  ' A preference becomes a standing rule loaded into every future conversation on any subject. Include one only when the user said it as something they want from now on, not when it was a request about this session\'s task. Start its content with when it applies ("When teaching course material: ...", "When writing code for this project: ..."), and never word a preference about one kind of request as if it applied to all of them.';
 /**
  * A retrieved node whose body is at most this many characters is sent whole
  * rather than as its summary. Around two summaries' worth: below it the
@@ -1337,9 +1355,42 @@ export class Engine {
         return false;
       }
     };
-    const stable = automatic
-      .filter((n) => within(n.path, "/rules") || (n.pinned && inScope(n.path)))
+    // Rules are not all for every conversation. A pinned rule is: the user
+    // pinned it to say so. Any other rule is listed by its title, so the
+    // model knows it exists, and is given in full only to a conversation
+    // that is about what the rule is about (see `recallRules`). Loading all
+    // of them everywhere made one chat's habits every chat's.
+    const rules = automatic.filter((n) => within(n.path, "/rules"));
+    // A private rule stays an entry of its own, always loaded: the list of
+    // titles is one entry sent to any provider, and a private rule's title
+    // may not be in it. As its own entry it is withheld from a provider
+    // that may not see it, and the model is told one was.
+    const alwaysOn = (n: (typeof rules)[number]) =>
+      !!n.pinned || this.store.isPrivate(n.path);
+    const scoped = rules
+      .filter((n) => !alwaysOn(n))
       .sort((a, b) => a.path.localeCompare(b.path));
+    const stable = automatic
+      .filter((n) =>
+        within(n.path, "/rules") ? alwaysOn(n) : n.pinned && inScope(n.path),
+      )
+      .sort((a, b) => a.path.localeCompare(b.path));
+    // Judged on what the conversation is about, not on one message: the
+    // request that opened it, the project it is filed under and this
+    // message. A follow-up like "and the next one?" keeps the rules its
+    // conversation started with.
+    const opening = s.messages.find((m) => m.role === "user")?.content ?? "";
+    const recalled = recallRules(
+      [query, opening.slice(0, 4000), s.project.split("/").at(-1) ?? ""].join(
+        " ",
+      ),
+      scoped.map((n) => ({
+        node: n,
+        title: n.title,
+        content: this.store.read(n.path).content,
+      })),
+      automatic.map((n) => n.title + " " + n.summary),
+    ).map((r) => r.node);
     // Matched on what the question is about, not on any word in it. The
     // search itself is an OR over every word, so "the" and "to" used to be
     // enough to bring a node in and the envelope was always full. Common
@@ -1381,7 +1432,22 @@ export class Engine {
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 9);
     const selected = new Map<string, ContextEntry>();
-    for (const n of [...stable, ...project, ...retrieved]) {
+    // The list of rules that are not always on: one line each, the same on
+    // every turn, so it sits in the cached block without changing it.
+    if (scoped.length) {
+      const content =
+        "Other standing rules. Each is for one kind of request; open one with tree_read only when this request is that kind, and otherwise leave it:\n" +
+        scoped.map((n) => `- ${n.path}: ${n.title}`).join("\n");
+      selected.set(RULES_INDEX, {
+        path: RULES_INDEX,
+        mode: "full",
+        stable: true,
+        content,
+        tokens: tokens(content),
+        private: false,
+      });
+    }
+    for (const n of [...stable, ...recalled, ...project, ...retrieved]) {
       if (selected.has(n.path) || isRaw(n.path)) continue;
       // A summary is an abstract written when the node was saved, and the
       // first live eval that could fail (v2, 2026-10-30) failed on exactly
@@ -1395,6 +1461,7 @@ export class Engine {
       const body = this.store.read(n.path);
       const full =
         stable.some((x) => x.id === n.id) ||
+        recalled.some((x) => x.id === n.id) ||
         body.content.length <= INLINE_BODY_CHARS;
       const content = full ? body.content : n.summary;
       selected.set(n.path, {
@@ -5624,7 +5691,9 @@ export class Engine {
             provider,
             tier: "worker",
             system:
-              "Condense what was DONE in this session. The user's own messages are preserved verbatim by the application and must not be summarised or repeated -- you are writing the supplementary record around them. Return JSON only: done:[string] (short bullets, one per thing actually carried out or concluded, naming artifacts and paths where they exist), open:[string] (what is unresolved), decisions:[{title,decision,reason}], preferences:[{title,content,summary}]. Only include NEW decisions and preferences. Never include intermediate reasoning, thinking blocks, speculation or chain of thought. When `digest` is supplied in place of `messages`, it was extracted from the transcript by code and every line in it is quoted from the conversation: work from it, and do not state anything it does not show.",
+              "Condense what was DONE in this session. The user's own messages are preserved verbatim by the application and must not be summarised or repeated -- you are writing the supplementary record around them. Return JSON only: done:[string] (short bullets, one per thing actually carried out or concluded, naming artifacts and paths where they exist), open:[string] (what is unresolved), decisions:[{title,decision,reason}], preferences:[{title,content,summary}]. Only include NEW decisions and preferences." +
+              PREFERENCE_SCOPE +
+              " Never include intermediate reasoning, thinking blocks, speculation or chain of thought. When `digest` is supplied in place of `messages`, it was extracted from the transcript by code and every line in it is quoted from the conversation: work from it, and do not state anything it does not show.",
             messages: [
               {
                 role: "user",

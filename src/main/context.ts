@@ -118,6 +118,56 @@ export function matchCount(words: string[], text: string) {
   const hay = text.toLowerCase();
   return words.filter((w) => hay.includes(w)).length;
 }
+/** Rules recalled into one turn at most. */
+export const RULE_RECALL = 3;
+/**
+ * Which standing rules this conversation is about.
+ *
+ * Every approved rule used to be loaded whole into every chat, so three
+ * rules written from study sessions ("end with concept-check questions and a
+ * proof exercise") were applied to a question about trading. A rule now
+ * arrives only when the conversation shares its subject, by the test
+ * prominence-chan's recall uses for older conversations
+ * (github.com/prominence-chan/prominence-chan, `recall_chat`): the text and
+ * the rule must share at least two content words, and one of them has to be
+ * rare across everything in memory, because sharing "code" or "write" with a
+ * rule says nothing about whether the rule is for this request. No model is
+ * asked, so the same conversation always recalls the same rules.
+ *
+ * `corpus` is the text of everything in memory, used only to count how many
+ * items a word appears in.
+ */
+export function recallRules<T extends { title: string; content: string }>(
+  about: string,
+  rules: T[],
+  corpus: string[],
+  limit = RULE_RECALL,
+): T[] {
+  const words = contentWords(about);
+  if (words.length < 2 || !rules.length) return [];
+  const hay = corpus.map((c) => c.toLowerCase());
+  // Rare: in at most three items in a hundred, and never fewer than two, so
+  // a small memory still has rare words.
+  const rare = Math.max(2, Math.ceil(hay.length * 0.03));
+  const frequency = new Map(
+    words.map((w) => [w, hay.filter((c) => c.includes(w)).length]),
+  );
+  return rules
+    .map((rule, order) => {
+      const text = (rule.title + " " + rule.content).toLowerCase();
+      const shared = words.filter((w) => text.includes(w));
+      return {
+        rule,
+        order,
+        shared: shared.length,
+        rare: shared.filter((w) => (frequency.get(w) ?? 0) <= rare).length,
+      };
+    })
+    .filter((x) => x.shared >= 2 && x.rare >= 1)
+    .sort((a, b) => b.rare - a.rare || b.shared - a.shared || a.order - b.order)
+    .slice(0, limit)
+    .map((x) => x.rule);
+}
 /** What a tool call acted on, for the action ledger. Bounded and literal. */
 export function actionTarget(tool: string, input: unknown): string {
   const a = (input ?? {}) as Record<string, unknown>;

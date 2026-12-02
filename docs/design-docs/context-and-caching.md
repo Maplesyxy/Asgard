@@ -38,6 +38,23 @@ A research role whose request passes `RESEARCH_CONTEXT_TOKENS` is asked, on the 
 
 The same chat now gets five entries. The search box and the `tree_search` tool are unchanged: they still match on any word, because there the user or the model asked.
 
+## Standing rules: listed everywhere, loaded where they apply
+
+Until 2026-12-02 every node under `/rules` was loaded whole into every conversation. The user found the cost on a question about trading strategies, answered with "concept-check questions" and a proof exercise: three rules written from study sessions, worded as if they were about everything, were in the prompt of a chat that had nothing to do with studying. One conversation's habits had become every conversation's.
+
+What a turn gets now, in `Engine.context`:
+
+- **A pinned rule** is always on, in full, in the cached block. Pinning is how the user says a rule is for everything. A private rule is treated the same way, because it cannot appear in a list that goes to any provider; as an entry of its own it is withheld from a provider that may not see it.
+- **Every other rule** is one line in a list (`RULES_INDEX`): its path and title. The list is the same on every turn, so it sits in the cached block without disturbing it, and the model can open a rule with `tree_read`.
+- **A rule's full text** is added to the turn's memory envelope only when the conversation is about what the rule is about. `recallRules` decides, with no model: the conversation and the rule must share at least two content words, and one of them has to be rare, meaning it appears in at most three in a hundred of everything in memory (never fewer than two items). Sharing "code" or "write" with a rule says nothing. At most `RULE_RECALL` rules are recalled.
+- **"The conversation"** is the message that opened it, its project's name and the current message. So a follow-up such as "and the next one?" keeps the rules its conversation started with, and the recalled set is steady from turn to turn.
+
+`MEMORY_HEADER` also tells the model that a rule applies only to the kind of request it is about, and `PREFERENCE_SCOPE` tells the model that writes proposed rules at the end of a session to start each one with when it applies, and to leave out what was only a request about that session's task.
+
+This is the shape prominence-chan's agent uses for its long-term memory (`context.py` in github.com/prominence-chan/prominence-chan): nothing from long-term memory is in the prompt by default, the agent searches it when it needs to, and the one automatic recall (`recall_chat`) fires only on rare shared words. Run over a read-only copy of the user's memory on 2026-12-02 (72 nodes, 5 rules): the trading question recalled no rule, a Racket homework chat recalled the teaching rule, a "teach me from the base up" chat recalled it too, and small talk recalled none.
+
+What it costs: a general rule that is not pinned is now only a title unless the conversation shares its words. "Do not claim untested code was run" still reads as an instruction from its title; a rule with a vague title would not. Pin the ones that are for everything.
+
 ## Compaction by rules, and the tool record
 
 Automatic compaction (`compactWriter: "rules"`, the default) makes no model call. The record is the user's requests verbatim, then `digest()` over the slice, and the same slice always gives the same bytes. This follows provenance-core's compaction, which measured a model-written narrative against the rules and found it faithful but shorter, slower and empty one time in six. `compactWriter: "model"` restores the worker-written summary described above. Ending a session always uses the model, because that is where decisions and preference proposals are drawn out for durable memory; it is given the records already written by rules as its prior summary.

@@ -2759,8 +2759,9 @@ function MemoryModal({
                 <Network size={22} />
                 <p>Pick a memory to read or edit it.</p>
                 <small>
-                  Rules load into every request. Everything else is retrieved
-                  when it is relevant.
+                  A pinned rule loads into every request. Other rules are listed
+                  by title and loaded when a chat is about them. Everything else
+                  is retrieved when it is relevant.
                 </small>
               </div>
             ) : (

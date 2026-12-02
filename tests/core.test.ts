@@ -367,9 +367,11 @@ test("context is byte-stable for pinned memory; raw is never automatically loade
     two = engine.context(s, "unicorn");
   assert.deepEqual(one, two);
   assert.ok(!one.some((n) => isRaw(n.path)));
-  // The rule itself, not the folder it sits in: folders are places, not
-  // content, and are no longer loaded as empty entries.
-  assert.equal(one[0].path, "/rules/style");
+  // A rule that is not pinned is listed by title, not loaded: it arrives in
+  // full only in a conversation about its subject.
+  assert.equal(one[0].path, "/rules");
+  assert.match(one[0].content, /- \/rules\/style: /);
+  assert.ok(!one.some((n) => n.path === "/rules/style"));
   assert.ok(one.find((n) => n.path === "/projects/asgard/plan"));
   store.close();
 });
