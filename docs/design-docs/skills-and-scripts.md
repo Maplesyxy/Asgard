@@ -4,7 +4,7 @@ Verification status and last review: see [index.md](index.md). Code: src/main/sk
 
 ## Skills
 
-`/skills` holds procedures as nodes of kind `skill` (`src/main/skills.ts`). The system prompt carries one line per skill (path, name, description) in the stable block, before the rules; the body is read on demand with `tree_read`. Files in `<userData>/skills/` (`name.md` or `name/SKILL.md`, YAML front matter with `name` and `description`) are imported at launch and by "Reload skills" in Settings; unchanged files are not rewritten. Writes under `/skills` take approval like rules (`rulesAffected`).
+`/skills` holds procedures as nodes of kind `skill` (`src/main/skills.ts`). The system prompt carries one line per skill (path, name, description) in the stable block, before the rules; the body is read on demand with `tree_read`. Files in `<userData>/skills/` (`name.md` or `name/SKILL.md`, YAML front matter with `name` and `description`) are imported at launch and by "Reload skills" in Settings; unchanged files are not rewritten, and a file that is removed leaves its node in place, since a file going away is not the user deleting a skill. A symbolic link in that folder is never followed, whether it stands for a skill file, a skill folder or a `SKILL.md`: a link can point anywhere the user can read, and its target would be imported into memory and indexed in every prompt (fixed 2026-12-02; `importSkills` used to follow them). A front-matter fence that is never closed is body text, and is not taken for the description. At most 200 files are read, 200,000 characters each. Writes under `/skills` take approval like rules (`rulesAffected`).
 
 ## Programmatic tool calling
 

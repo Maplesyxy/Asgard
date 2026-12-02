@@ -4,3 +4,4 @@ import "./core.test";
 import "./condense.test";
 import "./web.test";
 import "./docgarden.test";
+import "./skills.test";

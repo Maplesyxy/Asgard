@@ -1,9 +1,9 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -46,10 +46,16 @@ export function parseSkill(text: string, fallbackName: string): SkillFile {
   }
   return {
     name: (meta.name || fallbackName).trim().slice(0, 120),
-    description: (meta.description || body.trim().split(/\n/)[0] || "").slice(
-      0,
-      400,
-    ),
+    description: (
+      meta.description ||
+      // The first line that says something: a front-matter fence left open
+      // is not a description.
+      body
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l && !/^-{3,}$/.test(l)) ||
+      ""
+    ).slice(0, 400),
     body: body.trim(),
   };
 }
@@ -89,15 +95,23 @@ export function importSkills(store: Store, dir: string): string[] {
   const files: { file: string; fallback: string }[] = [];
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
-    let st;
-    try {
-      st = statSync(full);
-    } catch {
-      continue;
-    }
+    // `lstat`, so a link is seen as a link. A symbolic link in the skills
+    // folder could point anywhere the user can read, and its target would be
+    // imported into memory and indexed in every prompt; only real files and
+    // real folders inside the folder are skills.
+    const real = (p: string) => {
+      try {
+        const st = lstatSync(p);
+        return st.isSymbolicLink() ? null : st;
+      } catch {
+        return null;
+      }
+    };
+    const st = real(full);
+    if (!st) continue;
     if (st.isFile() && /\.md$/i.test(entry) && !/^readme\.md$/i.test(entry))
       files.push({ file: full, fallback: entry.replace(/\.md$/i, "") });
-    else if (st.isDirectory() && existsSync(join(full, "SKILL.md")))
+    else if (st.isDirectory() && real(join(full, "SKILL.md"))?.isFile())
       files.push({ file: join(full, "SKILL.md"), fallback: entry });
   }
   const written: string[] = [];

@@ -19,7 +19,7 @@ Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.
 | [reasoning-loop](reasoning-loop.md) | ReAct check, capability switches, auto-loop, reviewer checks | yes | reviewer checks: never | 2026-12-01 |
 | [subagents-and-research](subagents-and-research.md) | Roles, delegation, councils, best-first branching, experiments, research workers, citations | yes | not recorded; best-first branching: never | 2026-12-01 |
 | [context-and-caching](context-and-caching.md) | Cache-correct ordering, clearing in steps, compaction from a digest, strain | yes | cache rate seen in live evals; digest and stepped clearing: never | 2026-12-01 |
-| [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | not recorded | 2026-12-01 |
+| [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | yes: skills have their own file (front matter, import, links, the index); script tool as before | not recorded | 2026-12-02 |
 | [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub | 2026-12-01 |
 | [side-panel](side-panel.md) | Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download | no | built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out | 2026-12-01 |
 | [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; no real turn | 2026-12-01 |
