@@ -41,6 +41,7 @@ The rows are data in [tech-debt.json](tech-debt.json); the two tables below are 
 | 32 | 2026-12-02 | Scored work | The done-gate decides that an answer claims success, or admits it was not verified, by matching words; it will miss some claims and stop some honest answers once | Count false stops and misses over the climb suite's transcripts, then tighten or replace the match |
 | 33 | 2026-12-02 | Scored work | A checkpoint records a nested git repository inside the working folder as a link, not its files, so a restore does not revert it | Detect nested `.git` directories at snapshot and say so in the result, or record their files |
 | 34 | 2026-12-02 | Scored work | The shadow checkpoint store under the data folder is never pruned | Drop refs of deleted conversations and run `git gc` on a schedule |
+| 35 | 2026-12-02 | Measuring | The climb suite's four tasks are each solved in one change by the quick tier (live run 2026-12-02, 4/4, no objective set), so the suite cannot show whether attempts, the record or the step back help | Add tasks with a long ladder: a noisy score, several interacting parts, or a target a first idea does not reach; keep the four as a floor |
 <!-- generated:end open -->
 
 ## Closed

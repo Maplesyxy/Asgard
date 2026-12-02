@@ -209,6 +209,13 @@
       "domain": "Scored work",
       "debt": "The shadow checkpoint store under the data folder is never pruned",
       "settle": "Drop refs of deleted conversations and run `git gc` on a schedule"
+    },
+    {
+      "n": 35,
+      "since": "2026-12-02",
+      "domain": "Measuring",
+      "debt": "The climb suite's four tasks are each solved in one change by the quick tier (live run 2026-12-02, 4/4, no objective set), so the suite cannot show whether attempts, the record or the step back help",
+      "settle": "Add tasks with a long ladder: a noisy score, several interacting parts, or a target a first idea does not reach; keep the four as a floor"
     }
   ],
   "closed": [
