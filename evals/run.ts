@@ -273,7 +273,33 @@ export async function runSuite(
     for (const [path, title, summary, content] of task.memory ?? [])
       store.write({ path, kind: "fact", title, content, summary });
     const before = new Set(store.all().map((n) => n.path));
-    const transport: Transport = live ? new Clients(settings) : dryTransport();
+    const base: Transport = live ? new Clients(settings) : dryTransport();
+    // `--trace` prints one line as each call starts and ends, so a run that
+    // stalls shows which call it is waiting on.
+    let n = 0;
+    const transport: Transport = !process.argv.includes("--trace")
+      ? base
+      : {
+          async complete(r) {
+            const id = ++n,
+              at = Date.now();
+            console.error(
+              `  call ${id} > ${r.purpose} ${r.model || r.tier || ""} tools=${r.tools?.length ?? 0} max=${r.maxTokens}`,
+            );
+            try {
+              const out = await base.complete(r);
+              console.error(
+                `  call ${id} < ${((Date.now() - at) / 1000).toFixed(1)}s in=${out.input} out=${out.output} tools=${out.toolCalls.map((t) => t.name).join(",") || "-"}`,
+              );
+              return out;
+            } catch (e) {
+              console.error(
+                `  call ${id} ! ${((Date.now() - at) / 1000).toFixed(1)}s ${e instanceof Error ? e.message.slice(0, 160) : "failed"}`,
+              );
+              throw e;
+            }
+          },
+        };
     const engine = new Engine(store, settings, transport);
     const session = store.newSession("", false);
     const started = Date.now();

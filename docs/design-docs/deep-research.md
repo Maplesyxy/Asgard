@@ -40,7 +40,16 @@ A lead that answers a simple question itself, with no researchers, is unchanged:
 
 A batch of researchers is where the tokens go; moving them from the worker model to the quick model is the saving. The citation pass adds one quick-tier call to any research answer that read pages. The supervisor note adds a paragraph to the lead's context after each batch.
 
-None of this has been measured. The user asked for it on 2026-12-02 after an answer labelled deep research turned out to be one call to a free model with no researchers and no web. The earlier evals found the deep tier matching the quick tier at seven times the cost on suites that do not need research, so the research suite (`npm run eval -- --suite=research --live`, four questions, judged by rubric, needs a search key) is where this either shows a gain or does not.
+It has been run live once and not measured. On 2026-12-02 one question from the research suite ran on both configurations, one run each:
+
+| Configuration | Judge | Cost | Time | What happened |
+| --- | --- | --- | --- | --- |
+| quick | 0.94 | $0.39 | 73 s | The quick model fetched two pages itself |
+| deep research | 0.92 | $0.53 | 81 s | The lead fetched the same two pages itself, sent no researchers, and the citation pass marked the answer |
+
+One sample each shows no difference, and the batch path (researchers, the `checked` line, the supervisor note, the refused third batch) did not run at all: the lead judged the question small enough to do alone, which is what the effort-scaling rule says to do. Two more deep runs were stopped after nine minutes with no trace of where they stood; `--trace` was added to the eval afterwards. No search key is stored, so a researcher could only have fetched addresses it already knew.
+
+The earlier evals found the deep tier matching the quick tier at seven times the cost on suites that do not need research. The research suite (`npm run eval -- --suite=research --live --trace`, four questions, judged by rubric, needs a search key) is where this either shows a gain or does not.
 
 ## History
 

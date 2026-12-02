@@ -52,7 +52,7 @@
       "name": "Subagents, councils, research",
       "grade": "C",
       "evidence": "~17 delegation and ~10 council test titles; hand-over tested",
-      "holds": "No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked)"
+      "holds": "No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked) Deep research batches have never run for real (tracked)"
     },
     {
       "name": "Context, caching, compaction",
@@ -93,7 +93,7 @@
     {
       "name": "Measuring (evals)",
       "grade": "C",
-      "evidence": "3 test titles for the grader; two live runs",
+      "evidence": "3 test titles for the grader; two live runs; a rubric judge and a four-question research suite since 2026-12-02, run live once on one question",
       "holds": "Two small suites; the first is at the ceiling for every configuration"
     },
     {
@@ -148,6 +148,10 @@
     }
   ],
   "trend": [
+    {
+      "date": "2026-12-02",
+      "change": "Deep research rebuilt after Anthropic's research system (Claude lead, quick-tier researchers in counted batches, supervisor check, citation pass); rules are recalled by subject instead of loaded into every chat; docs restructured (rules as bullets, front matter, generated index and tables, skills). No grade moved: one live research question ran, with no researchers sent."
+    },
     {
       "date": "2026-12-02",
       "change": "Web fetch: DNS rebinding closed by pinning each hop to its validated address, run live. Skills: 1 test to 11 and a link-following bug fixed, still C with no live use. Store: first-build databases tested."

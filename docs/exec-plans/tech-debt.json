@@ -174,6 +174,13 @@
       "domain": "Context",
       "debt": "`condense()` has run on fixtures, on logs from this checkout, and once (2026-12-02) through the real engine, sandbox executor and store with a scripted model: `ls -la` over 420 files went 6,194 to 156 tokens and its re-run to an 18-token marker, both originals filed. No turn driven by a real model has had its output condensed (the keyless pool model looped on tool calls and timed out; the Anthropic key is only in the installed app), so rounds per task and digest-call count are unmeasured. The `script` tool's per-call results are not condensed",
       "settle": "An execution-heavy eval suite that reports digest calls, tok/task and s/task with the rules on and off; then condense `script` call results too"
+    },
+    {
+      "n": 30,
+      "since": "2026-12-02",
+      "domain": "Deep research",
+      "debt": "The batch path has never run for real. On the one research question run live on 2026-12-02 the lead read the two pages itself and sent no researchers, so counted batches, the `checked` line, the supervisor note and the refusal of a third batch are tested with scripted models only. The same question scored 0.94 from the rubric judge on the quick tier ($0.39, 73 s) and 0.92 with deep research ($0.53, 81 s): one sample each, so no difference is shown. Two further deep runs did not finish within nine minutes and were stopped before a trace existed, so the cause is unknown. No search key is stored, so a researcher could only fetch addresses it already knew. The citation pass appends its own Sources section even when the lead wrote one",
+      "settle": "Store a search key; run `npm run eval -- --suite=research --live --trace` on all four questions for `quick` and `deep`, three times each; keep deep research as it is only if the judge's mean is higher by more than its spread"
     }
   ],
   "closed": [
