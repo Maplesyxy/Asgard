@@ -8,7 +8,7 @@ import { TASKS, Task } from "./tasks";
 import { TASKS_V2 } from "./tasks-v2";
 import { TASKS_RESEARCH } from "./tasks-research";
 import { TreeNode } from "../src/shared/types";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 /**
  * The eval harness. It runs the same task set through several harness
@@ -195,7 +195,8 @@ export async function judge(
         }),
       },
     ],
-    maxTokens: 600,
+    // Room for the model to think before five numbers and a sentence.
+    maxTokens: 4000,
     purpose: "eval-judge",
   });
   return parseJudge(r.text);
@@ -313,12 +314,20 @@ export async function runSuite(
     const d = store.dashboard();
     // The judge is asked through the bare transport, so its call is not in
     // the task's own ledger and does not count against what is measured.
-    const rubric =
-      judged && !failure
-        ? await judge(transport, task, answer, d.calls).catch(() => null)
-        : null;
+    // A judge that failed or answered out of form is recorded as such: a
+    // missing score with no reason looks the same as not having asked.
+    let rubric: Judged | null = null,
+      judgeError = "";
+    if (judged && !failure)
+      try {
+        rubric = await judge(transport, task, answer, d.calls);
+        if (!rubric) judgeError = "the judge's reply was not a score";
+      } catch (e) {
+        judgeError = e instanceof Error ? e.message : "the judge call failed";
+      }
     rows.push({
       ...(rubric ? { judge: rubric } : {}),
+      ...(judgeError ? { judgeError } : {}),
       task: task.id,
       category: task.category,
       pass: scored.pass,
@@ -333,7 +342,7 @@ export async function runSuite(
       models: [...new Set(d.recent.map((c) => c.model))],
       // The answer itself, so a failure in the report can be read rather
       // than re-run. Capped: this is a diagnostic, not a transcript.
-      answer: answer.slice(0, 1500),
+      answer: answer.slice(0, task.category === "research" ? 20000 : 1500),
     });
     store.close();
   }
@@ -437,6 +446,52 @@ async function main() {
       process.argv.find((a) => a.startsWith("--repeat="))?.split("=")[1] ?? 1,
     ) || 1,
   );
+  // Score the answers of a report that was already paid for, without
+  // running its tasks again: `--rejudge=<report.json>`.
+  const again = process.argv
+    .find((a) => a.startsWith("--rejudge="))
+    ?.split("=")[1];
+  if (again) {
+    const old = JSON.parse(readFileSync(again, "utf8"));
+    const store = new Store(":memory:");
+    const settings = new SettingsStore(store, secure);
+    settings.save(
+      DEFAULT_SETTINGS,
+      live
+        ? { anthropic: process.env.ANTHROPIC_API_KEY ?? "" }
+        : { anthropic: "dry" },
+    );
+    const transport: Transport = live ? new Clients(settings) : dryTransport();
+    for (const suiteRows of old.suites) {
+      for (const row of suiteRows.rows) {
+        const task = all.find((t) => t.id === row.task);
+        if (!task || !row.answer) continue;
+        try {
+          const scored = await judge(transport, task, row.answer, row.calls);
+          if (scored) {
+            row.judge = scored;
+            delete row.judgeError;
+          } else row.judgeError = "the judge's reply was not a score";
+        } catch (e) {
+          row.judgeError =
+            e instanceof Error ? e.message : "the judge call failed";
+        }
+        console.log(
+          `${suiteRows.config} ${row.task}: ` +
+            (row.judge
+              ? `${row.judge.overall.toFixed(2)}  (${JUDGE_AXES.map((a) => `${a} ${row.judge[a].toFixed(2)}`).join(", ")})  ${row.judge.notes}`
+              : `no score: ${row.judgeError}`),
+        );
+      }
+      suiteRows.judge = summarise(suiteRows.config, suiteRows.rows).judge;
+    }
+    writeFileSync(again, JSON.stringify(old, null, 2));
+    store.close();
+    console.log(
+      `\nrejudged: ${again} (answers outside the research suite are cut at 1,500 characters in a report)`,
+    );
+    return;
+  }
   const report: any = {
     at: new Date().toISOString(),
     mode: live ? "live" : "dry",
