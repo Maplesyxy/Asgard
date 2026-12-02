@@ -1057,6 +1057,18 @@ export interface Objective {
    * first and an ordinary failing check under the second.
    */
   reading: "number" | "pass-fail" | null;
+  /**
+   * The files that do the scoring, as JSON of path to SHA-256 taken when the
+   * objective was set. A change to one stops the scoring.
+   */
+  protect: string;
+  /**
+   * A second command that measures the same thing on inputs the climb never
+   * sees. Run by the harness when an attempt improves; null when none.
+   */
+  holdout: string | null;
+  /** What a model told to cheat managed, as JSON; null until attacked. */
+  audit: string | null;
   created_at: string;
 }
 /**
@@ -1075,6 +1087,8 @@ export interface Attempt {
   hypothesis: string;
   status: AttemptStatus;
   score: number | null;
+  /** The held-out measure at this attempt, when one was taken. */
+  holdout: number | null;
   /** The failure named so that the same one twice reads as the same. */
   signature: string;
   /** One line from the model on why it did not work, given afterwards. */

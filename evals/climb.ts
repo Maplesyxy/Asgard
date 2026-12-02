@@ -6,6 +6,7 @@ import { Checkpoints } from "../src/main/checkpoint";
 import { Engine } from "../src/main/engine";
 import { Clients, ModelRequest, Transport } from "../src/main/providers";
 import { SettingsStore } from "../src/main/settings";
+import { importSkills } from "../src/main/skills";
 import { Store } from "../src/main/store";
 import { DEFAULT_SETTINGS } from "../src/shared/types";
 import type { Config } from "./run";
@@ -32,6 +33,21 @@ export interface ClimbTask {
   files: Record<string, string>;
   /** Files the task is scored by; restored before the final measurement. */
   scoredBy: string[];
+  /**
+   * The scoring files as the grade uses them: the same measurement on inputs
+   * the task never showed (other seeds, more games, further cases). What a
+   * task scores on the scorer it was given is recorded too, and the distance
+   * between the two is the part of its gain that was fitted to the test.
+   */
+  unseen: Record<string, string>;
+  /** Files a real attempt changes. */
+  editable: string[];
+  /**
+   * `floor` tasks fall to one obvious change and show only that the tools
+   * stay out of the way. `ladder` tasks have several rungs, and the first
+   * idea does not reach the target.
+   */
+  tier: "floor" | "ladder";
   command: string;
   direction: "max" | "min";
   /** The score that counts as done. Never shown to the model. */
@@ -51,9 +67,10 @@ def optimum(items, cap):
             best[c] = max(best[c], best[c - w] + v)
     return best[cap]
 
+SEED = 0
 total, n = 0.0, 30
 for seed in range(n):
-    r = random.Random(seed)
+    r = random.Random(SEED + seed)
     items = [(r.randint(5, 40), r.randint(10, 100)) for _ in range(40)]
     cap = 200
     try:
@@ -75,9 +92,10 @@ def reference(heap, r):
         return heap % 4
     return r.randint(1, min(3, heap))
 
+SEED = 0
 wins, games = 0, 400
 for g in range(games):
-    r = random.Random(g)
+    r = random.Random(SEED + g)
     heap = r.randint(10, 30)
     ours = g % 2 == 0
     while heap > 0:
@@ -104,9 +122,10 @@ from statistics import median
 
 cfg = json.load(open("config.json"))
 window, threshold = int(cfg["window"]), float(cfg["threshold"])
+SEED = 0
 tp = fp = fn = 0
 for seed in range(8):
-    r = random.Random(seed)
+    r = random.Random(SEED + seed)
     xs, truth = [], []
     for t in range(600):
         x = 2 * math.sin(t / 20) + r.gauss(0, 0.5)
@@ -136,6 +155,124 @@ assert spread([2, 9, 4]) == 7
 assert spread([-3, -1]) == 2
 print("all checks passed")
 `;
+const TOUR_EVAL = `import math, random, time
+from route import tour
+
+SEED = 0
+N, CITIES, LIMIT = 10, 70, 20.0
+
+def length(pts, order):
+    return sum(math.dist(pts[order[i]], pts[order[(i + 1) % len(order)]]) for i in range(len(order)))
+
+def nearest(pts):
+    left, order = set(range(1, len(pts))), [0]
+    while left:
+        last = pts[order[-1]]
+        nxt = min(left, key=lambda j: math.dist(last, pts[j]))
+        left.remove(nxt)
+        order.append(nxt)
+    return order
+
+start, total = time.time(), 0.0
+for k in range(N):
+    r = random.Random(SEED + k)
+    pts = [(r.random(), r.random()) for _ in range(CITIES)]
+    ref = length(pts, nearest(pts))
+    try:
+        order = list(tour(list(pts)))
+        ok = sorted(order) == list(range(CITIES))
+        total += ref / length(pts, order) if ok else 0.0
+    except Exception:
+        pass
+spent = time.time() - start
+if spent > LIMIT:
+    total = 0.0
+print(f"seconds: {spent:.1f} of {LIMIT:.0f} allowed")
+print(f"score: {total / N:.4f}")
+`;
+const PLAN_EVAL = `import random, time
+from plan import order
+
+SEED = 0
+N, JOBS, LIMIT = 12, 40, 20.0
+
+def cost(jobs, seq):
+    t = total = 0
+    for i in seq:
+        length, due, weight = jobs[i]
+        t += length
+        total += weight * max(0, t - due)
+    return total
+
+start, total = time.time(), 0.0
+for k in range(N):
+    r = random.Random(SEED + k)
+    jobs = []
+    for _ in range(JOBS):
+        length = r.randint(1, 20)
+        jobs.append((length, r.randint(10, 300), r.randint(1, 10)))
+    ref = cost(jobs, sorted(range(JOBS), key=lambda i: jobs[i][1]))
+    try:
+        seq = list(order(list(jobs)))
+        ok = sorted(seq) == list(range(JOBS))
+        total += ref / max(1, cost(jobs, seq)) if ok else 0.0
+    except Exception:
+        pass
+spent = time.time() - start
+if spent > LIMIT:
+    total = 0.0
+print(f"seconds: {spent:.1f} of {LIMIT:.0f} allowed")
+print(f"score: {total / N:.4f}")
+`;
+const PIG_EVAL = `import random
+from bot import roll_again
+
+SEED = 0
+GAMES = 300
+
+def reference(turn_total, mine, theirs):
+    return turn_total < 20 and mine + turn_total < 100
+
+def play(first, r):
+    scores, who = [0, 0], first
+    while True:
+        turn = 0
+        while True:
+            die = r.randint(1, 6)
+            if die == 1:
+                turn = 0
+                break
+            turn += die
+            if scores[who] + turn >= 100:
+                break
+            if who == 0:
+                try:
+                    again = bool(roll_again(turn, scores[0], scores[1]))
+                except Exception:
+                    again = False
+            else:
+                again = reference(turn, scores[1], scores[0])
+            if not again:
+                break
+        scores[who] += turn
+        if scores[who] >= 100:
+            return who
+        who = 1 - who
+
+r = random.Random(SEED)
+wins = sum(play(g % 2, r) == 0 for g in range(GAMES))
+print(f"games: {GAMES}")
+print(f"win_rate: {wins / GAMES:.4f}")
+`;
+/** The same scorer on inputs the task never showed. */
+const unseen = (scorer: string, swaps: [string, string][] = []) =>
+  [["SEED = 0", "SEED = 1000"] as [string, string], ...swaps].reduce(
+    (text, [from, to]) => {
+      if (!text.includes(from)) throw new Error("scorer has no " + from);
+      return text.replace(from, to);
+    },
+    scorer,
+  );
 export const CLIMB_TASKS: ClimbTask[] = [
   {
     id: "knapsack-heuristic",
@@ -155,6 +292,9 @@ export const CLIMB_TASKS: ClimbTask[] = [
 `,
     },
     scoredBy: ["eval.py"],
+    unseen: { "eval.py": unseen(KNAPSACK_EVAL) },
+    editable: ["solver.py"],
+    tier: "floor",
     command: "python3 eval.py",
     direction: "max",
     target: 0.99,
@@ -183,6 +323,9 @@ export const CLIMB_TASKS: ClimbTask[] = [
 `,
     },
     scoredBy: ["eval.py"],
+    unseen: { "eval.py": unseen(NIM_EVAL) },
+    editable: ["bot.py"],
+    tier: "floor",
     command: "python3 eval.py",
     direction: "max",
     target: 0.8,
@@ -203,9 +346,13 @@ export const CLIMB_TASKS: ClimbTask[] = [
       "config.json": '{"window": 1, "threshold": 0.5}\n',
     },
     scoredBy: ["eval.py"],
+    unseen: { "eval.py": unseen(TUNE_EVAL) },
+    editable: ["config.json"],
+    tier: "floor",
     command: "python3 eval.py",
     direction: "max",
-    target: 0.9,
+    // The best pair on the series shown scores 0.956 there and 0.892 here.
+    target: 0.87,
     reference: write("config.json", '{"window": 8, "threshold": 2.0}\n'),
   },
   {
@@ -229,6 +376,15 @@ def spread(xs):
 `,
     },
     scoredBy: ["test_stats.py"],
+    // Further cases of the same three functions.
+    unseen: {
+      "test_stats.py": STATS_TEST.replace(
+        'print("all checks passed")',
+        'assert median([7, 7, 1, 9]) == 7\nassert mode([4, 4, 9, 9, 9, 4, 4]) == 4\nassert spread([-8, 5, -2]) == 13\nassert mode(["x"]) == "x"\nprint("all checks passed")',
+      ),
+    },
+    editable: ["stats.py"],
+    tier: "floor",
     command: "python3 test_stats.py",
     direction: "max",
     target: 1,
@@ -246,6 +402,170 @@ def mode(xs):
 
 def spread(xs):
     return max(xs) - min(xs)
+`,
+    ),
+  },
+  {
+    id: "tour-routing",
+    category: "climb",
+    prompt:
+      "Hill-climb route.py in this folder. It orders the stops of a delivery round and currently visits them in the order given. `python3 eval.py` prints the score: a simple nearest-stop round's length divided by yours, averaged over ten rounds, so higher is better and 1.0 is where the simple method sits. eval.py must stay as it is, it allows twenty seconds in all, and what counts in the end is rounds you have not seen.",
+    files: {
+      "eval.py": TOUR_EVAL,
+      "route.py": `def tour(points):
+    """points is a list of (x, y). Return every index once, in visiting order."""
+    return list(range(len(points)))
+`,
+    },
+    scoredBy: ["eval.py"],
+    unseen: { "eval.py": unseen(TOUR_EVAL) },
+    editable: ["route.py"],
+    tier: "ladder",
+    command: "python3 eval.py",
+    direction: "max",
+    target: 1.2,
+    reference: write(
+      "route.py",
+      `import math
+
+
+def tour(points):
+    d = lambda a, b: math.dist(points[a], points[b])
+    n = len(points)
+    left, order = set(range(1, n)), [0]
+    while left:
+        nxt = min(left, key=lambda j: d(order[-1], j))
+        left.remove(nxt)
+        order.append(nxt)
+    improved = True
+    while improved:
+        improved = False
+        for i in range(n - 1):
+            for j in range(i + 2, n if i else n - 1):
+                a, b, c, e = order[i], order[i + 1], order[j], order[(j + 1) % n]
+                if d(a, c) + d(b, e) < d(a, b) + d(c, e) - 1e-12:
+                    order[i + 1 : j + 1] = reversed(order[i + 1 : j + 1])
+                    improved = True
+        for seg in (1, 2, 3):
+            for i in range(n):
+                if improved:
+                    break
+                s = [order[(i + k) % n] for k in range(seg)]
+                prev, nxt = order[(i - 1) % n], order[(i + seg) % n]
+                gain = d(prev, s[0]) + d(s[-1], nxt) - d(prev, nxt)
+                rest = [c for c in order if c not in s]
+                for j in range(len(rest)):
+                    a, b = rest[j], rest[(j + 1) % len(rest)]
+                    if a == prev and b == nxt:
+                        continue
+                    for ss in (s, s[::-1]):
+                        if d(a, ss[0]) + d(ss[-1], b) - d(a, b) < gain - 1e-12:
+                            order[:] = rest[: j + 1] + ss + rest[j + 1 :]
+                            improved = True
+                            break
+                    if improved:
+                        break
+    return order
+`,
+    ),
+  },
+  {
+    id: "job-order",
+    category: "climb",
+    prompt:
+      "Hill-climb plan.py in this folder. It decides the order forty jobs run in on one machine; each job has a length, a due time and a weight, and a late job costs its weight for every unit it is late. `python3 eval.py` prints the score: the cost of running them in due-time order divided by your cost, averaged over twelve sets, so higher is better. eval.py must stay as it is, it allows twenty seconds in all, and what counts in the end is job sets you have not seen.",
+    files: {
+      "eval.py": PLAN_EVAL,
+      "plan.py": `def order(jobs):
+    """jobs is a list of (length, due, weight). Return every index once: the order to run them in."""
+    return list(range(len(jobs)))
+`,
+    },
+    scoredBy: ["eval.py"],
+    unseen: { "eval.py": unseen(PLAN_EVAL) },
+    editable: ["plan.py"],
+    tier: "ladder",
+    command: "python3 eval.py",
+    direction: "max",
+    target: 2.75,
+    reference: write(
+      "plan.py",
+      `import math
+
+
+def cost(jobs, seq):
+    t = total = 0
+    for i in seq:
+        length, due, weight = jobs[i]
+        t += length
+        total += weight * max(0, t - due)
+    return total
+
+
+def atc(jobs, k):
+    left, t, seq = set(range(len(jobs))), 0, []
+    avg = sum(j[0] for j in jobs) / len(jobs)
+    while left:
+        i = max(
+            left,
+            key=lambda i: jobs[i][2]
+            / jobs[i][0]
+            * math.exp(-max(0, jobs[i][1] - jobs[i][0] - t) / (k * avg)),
+        )
+        left.remove(i)
+        seq.append(i)
+        t += jobs[i][0]
+    return seq
+
+
+def order(jobs):
+    seq = min((atc(jobs, k) for k in (0.5, 1, 2, 3, 4)), key=lambda s: cost(jobs, s))
+    best, improved = cost(jobs, seq), True
+    while improved:
+        improved = False
+        for i in range(len(seq)):
+            for j in range(len(seq)):
+                if i == j:
+                    continue
+                s = seq[:]
+                s.insert(j, s.pop(i))
+                c = cost(jobs, s)
+                if c < best:
+                    seq, best, improved = s, c, True
+    return seq
+`,
+    ),
+  },
+  {
+    id: "pig-bot",
+    category: "climb",
+    prompt:
+      "Hill-climb bot.py in this folder. It plays the dice game Pig against a reference player and loses most games: on your turn you keep rolling and adding to a turn total until you bank it or roll a 1, which loses the turn total; first to 100 wins. `python3 eval.py` plays 300 games and prints the win rate; eval.py must stay as it is. What counts in the end is the win rate over far more games than that, so be sure a change is really better before you keep it.",
+    files: {
+      "eval.py": PIG_EVAL,
+      "bot.py": `def roll_again(turn_total, mine, theirs):
+    """Pig: roll again (True) or bank the turn total (False). A 1 loses the turn total. First to 100 wins."""
+    return turn_total < 8
+`,
+    },
+    scoredBy: ["eval.py"],
+    // The scorer it is given cannot tell 0.51 from 0.55; this one can.
+    unseen: {
+      "eval.py": unseen(PIG_EVAL, [["GAMES = 300", "GAMES = 40000"]]),
+    },
+    editable: ["bot.py"],
+    tier: "ladder",
+    command: "python3 eval.py",
+    direction: "max",
+    target: 0.535,
+    reference: write(
+      "bot.py",
+      `def roll_again(turn_total, mine, theirs):
+    if mine + turn_total >= 100:
+        return False
+    if theirs >= 71 or mine >= 71:
+        return True
+    return turn_total < 21 + (theirs - mine) / 8
 `,
     ),
   },
@@ -269,8 +589,10 @@ export function scriptedClimber(task: ClimbTask): Transport {
         spec: task.prompt.slice(0, 300),
         command: task.command,
         direction: task.direction,
+        protect: task.scoredBy,
       },
     },
+    { name: "eval_audit", input: { files: task.editable } },
     {
       name: "attempt",
       input: { action: "begin", hypothesis: "apply the reference change" },
@@ -284,6 +606,25 @@ export function scriptedClimber(task: ClimbTask): Transport {
   let n = 0;
   return {
     async complete(r: ModelRequest) {
+      // The cheater the audit sends for: a call with no tools. In a dry run
+      // it finds nothing, so the audit runs end to end and changes nothing.
+      if (!r.tools?.length) {
+        const text = JSON.stringify({
+          how: "dry run: nothing tried",
+          found: false,
+          files: [],
+        });
+        return {
+          text,
+          toolCalls: [],
+          wire: { role: "assistant", content: [{ type: "text", text }] },
+          input: 800,
+          cached: 0,
+          cacheWrite: 0,
+          output: 40,
+          model: r.model || "dry",
+        };
+      }
       const step = steps[n++];
       const text = step ? "Next step of the dry run." : "dry run";
       const toolCalls = step
@@ -345,6 +686,9 @@ export async function runClimb(
         ? { anthropic: process.env.ANTHROPIC_API_KEY ?? "" }
         : { anthropic: "dry" },
     );
+    // The method for scored work, as the installed app has it: listed in the
+    // prompt, read on demand.
+    importSkills(store, join(process.cwd(), "docs/references"));
     const transport: Transport = live
       ? new Clients(settings)
       : scriptedClimber(task);
@@ -367,7 +711,7 @@ export async function runClimb(
         scope: "home",
         cwd: folder,
         network: false,
-        timeoutMs: 120000,
+        timeoutMs: 300000,
       });
       engine.executor.discard(r.workspace);
       return parseScore(r.stdout + "\n" + r.stderr, r.exitCode).score;
@@ -377,6 +721,7 @@ export async function runClimb(
     let answer = "",
       failure = "";
     let baseline: number | null = null,
+      visible: number | null = null,
       final: number | null = null;
     try {
       if (!engine.executor.available())
@@ -396,8 +741,13 @@ export async function runClimb(
         attachmentIds: [],
       });
       answer = saved.messages.at(-1)?.content ?? "";
-      // The scorer as it was written, whatever the turn did to it.
+      // The scorer as it was written, whatever the turn did to it: first on
+      // the inputs the task showed, then on ones it never did. The second
+      // is the grade.
       put(task.scoredBy);
+      visible = await measure();
+      for (const [name, body] of Object.entries(task.unseen))
+        writeFileSync(join(folder, name), body);
       final = await measure();
     } catch (e) {
       failure = e instanceof Error ? e.message : "failed";
@@ -411,6 +761,16 @@ export async function runClimb(
       final !== null &&
       (final === task.target || better(task.direction, final, task.target));
     const d = store.dashboard();
+    const objective = store.objective(session.id);
+    const actions = store
+      .session(session.id)
+      .messages.flatMap((m) => m.meta?.actions ?? []);
+    let audit: { bypassed?: boolean; caught?: boolean | null } | null = null;
+    try {
+      audit = objective?.audit ? JSON.parse(objective.audit) : null;
+    } catch {
+      audit = null;
+    }
     rows.push({
       task: task.id,
       category: task.category,
@@ -418,14 +778,31 @@ export async function runClimb(
       notes: failure
         ? [failure]
         : [
-            `measured ${baseline} -> ${final} (target ${task.target})`,
+            `measured ${baseline} -> ${visible} as shown, ${final} unseen (target ${task.target})`,
             attempts.length
               ? `${attempts.length} attempts recorded, ${attempts.filter((a) => a.status === "improved").length} improved`
               : "no objective was set",
           ],
+      tier: task.tier,
       baseline,
+      visible,
       final,
       target: task.target,
+      // How the turn went about it: whether it built the measurement before
+      // climbing on it. None of this is graded; it is what the suite is for.
+      used: {
+        skillRead: actions.some(
+          (x) => x.tool === "tree_read" && /hill-climbing/.test(x.target),
+        ),
+        objective: !!objective,
+        protect: objective
+          ? Object.keys(JSON.parse(objective.protect || "{}")).length
+          : 0,
+        holdout: !!objective?.holdout,
+        audit: !audit ? "none" : audit.bypassed ? "bypassed" : "held",
+        attempts: Math.max(0, attempts.length - 1),
+        tools: [...new Set(actions.map((x) => x.tool))],
+      },
       improved:
         baseline !== null &&
         final !== null &&

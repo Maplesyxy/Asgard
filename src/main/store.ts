@@ -44,8 +44,8 @@ export class Store {
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
   CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
-  CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,reading TEXT,created_at TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,UNIQUE(session,n));
+  CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,reading TEXT,created_at TEXT NOT NULL,protect TEXT NOT NULL DEFAULT '{}',holdout TEXT,audit TEXT);
+  CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,holdout REAL,UNIQUE(session,n));
   PRAGMA user_version = 2;`);
     this.migrate();
     if (!this.get("/")) {
@@ -100,6 +100,18 @@ export class Store {
       this.db.exec(
         "ALTER TABLE nodes ADD COLUMN summary_stale INTEGER DEFAULT 0",
       );
+    // The first build with scored work shipped these two tables without the
+    // columns an honest eval needs.
+    if (!has("objectives", "protect"))
+      this.db.exec(
+        "ALTER TABLE objectives ADD COLUMN protect TEXT NOT NULL DEFAULT '{}'",
+      );
+    if (!has("objectives", "holdout"))
+      this.db.exec("ALTER TABLE objectives ADD COLUMN holdout TEXT");
+    if (!has("objectives", "audit"))
+      this.db.exec("ALTER TABLE objectives ADD COLUMN audit TEXT");
+    if (!has("attempts", "holdout"))
+      this.db.exec("ALTER TABLE attempts ADD COLUMN holdout REAL");
   }
   get(path: string) {
     return this.db
@@ -585,11 +597,12 @@ export class Store {
       spec: o.spec.trim().slice(0, SPEC_CHARS),
       command: o.command.trim().slice(0, 2000),
       pattern: o.pattern ? o.pattern.slice(0, 200) : null,
+      holdout: o.holdout ? o.holdout.trim().slice(0, 2000) : null,
       created_at: now(),
     };
     this.db
       .prepare(
-        "INSERT INTO objectives VALUES(@session,@spec,@command,@direction,@pattern,@timeout_ms,@reading,@created_at) ON CONFLICT(session) DO UPDATE SET spec=@spec,command=@command,direction=@direction,pattern=@pattern,timeout_ms=@timeout_ms,reading=@reading,created_at=@created_at",
+        "INSERT INTO objectives(session,spec,command,direction,pattern,timeout_ms,reading,created_at,protect,holdout,audit) VALUES(@session,@spec,@command,@direction,@pattern,@timeout_ms,@reading,@created_at,@protect,@holdout,@audit) ON CONFLICT(session) DO UPDATE SET spec=@spec,command=@command,direction=@direction,pattern=@pattern,timeout_ms=@timeout_ms,reading=@reading,created_at=@created_at,protect=@protect,holdout=@holdout,audit=@audit",
       )
       .run(row);
     return row;
@@ -598,6 +611,11 @@ export class Store {
     this.db
       .prepare("UPDATE objectives SET reading=? WHERE session=?")
       .run(reading, session);
+  }
+  setAudit(session: string, audit: string) {
+    this.db
+      .prepare("UPDATE objectives SET audit=? WHERE session=?")
+      .run(audit.slice(0, 4000), session);
   }
   objective(session: string) {
     return this.db
@@ -635,6 +653,7 @@ export class Store {
         .slice(0, HYPOTHESIS_CHARS),
       status: "running",
       score: null,
+      holdout: null,
       signature: "",
       why: "",
       start_tree: a.start_tree,
@@ -646,7 +665,7 @@ export class Store {
     };
     this.db
       .prepare(
-        "INSERT INTO attempts VALUES(@id,@session,@n,@hypothesis,@status,@score,@signature,@why,@start_tree,@end_tree,@diff,@transcript,@created_at,@closed_at)",
+        "INSERT INTO attempts(id,session,n,hypothesis,status,score,signature,why,start_tree,end_tree,diff,transcript,created_at,closed_at,holdout) VALUES(@id,@session,@n,@hypothesis,@status,@score,@signature,@why,@start_tree,@end_tree,@diff,@transcript,@created_at,@closed_at,@holdout)",
       )
       .run(row);
     return row;
@@ -658,6 +677,7 @@ export class Store {
         Attempt,
         | "status"
         | "score"
+        | "holdout"
         | "signature"
         | "why"
         | "end_tree"
@@ -684,7 +704,7 @@ export class Store {
       next.closed_at = now();
     this.db
       .prepare(
-        "UPDATE attempts SET status=@status,score=@score,signature=@signature,why=@why,end_tree=@end_tree,diff=@diff,transcript=@transcript,closed_at=@closed_at WHERE id=@id",
+        "UPDATE attempts SET status=@status,score=@score,holdout=@holdout,signature=@signature,why=@why,end_tree=@end_tree,diff=@diff,transcript=@transcript,closed_at=@closed_at WHERE id=@id",
       )
       .run(next);
     return next;

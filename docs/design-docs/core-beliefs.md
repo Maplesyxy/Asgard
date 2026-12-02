@@ -3,7 +3,7 @@ description: The principles the rules come from
 covers: []
 tests: n/a
 live: n/a
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 ---
 # Core beliefs
 
@@ -28,4 +28,5 @@ The principles behind the rules. Each one was arrived at by getting it wrong fir
 12. **Capabilities only narrow.** A switch that is off removes the tool from the request. A subagent never holds something the orchestrator does not, and the orchestrator never holds something the user has not seen in Settings. ([subagents-and-research](subagents-and-research.md))
 13. **Stay inside each provider's terms.** No keyless scraping past a CAPTCHA, no stacking accounts to multiply a free allowance, no driving a consumer chat site as an API. A capability that only works by breaking someone's terms breaks without notice and is not built.
 14. **A change is a guess until it is measured**, between two configurations, on the same tasks, on the same day, with the grading contract kept out of the prompt. Report categories separately. ([measuring](measuring.md))
+15. **The eval comes before the climb, and a test can lie.** A model raises whatever number it is given, so designing the measurement is the most important step of any optimisation and is done, and attacked, before the first change. The number has to reflect the final state, sit out of reach of the code it scores, and be checked against a measure the climb never sees. ([scored-work](scored-work.md), [the method](../references/hill-climbing.md))
 15. **Output volume is latency.** The levers that matter are how much the model writes and how often it is called, not how clever the routing is. ([tiers-and-routing](tiers-and-routing.md))

@@ -18,3 +18,4 @@ import "./checkpoint.test";
 import "./attempts.test";
 import "./climb.test";
 import "./plan-steps.test";
+import "./hillclimb-skill.test";

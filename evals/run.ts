@@ -470,9 +470,10 @@ async function main() {
   // Work with a score to push has its own tasks and its own runner: a folder,
   // a scoring command, and a grade measured here rather than read off the
   // answer. See climb.ts.
-  const climbs = onlyTask
-    ? CLIMB_TASKS.filter((t) => t.id === onlyTask)
-    : CLIMB_TASKS;
+  const tier = process.argv.find((a) => a.startsWith("--tier="))?.split("=")[1];
+  const climbs = CLIMB_TASKS.filter(
+    (t) => (!onlyTask || t.id === onlyTask) && (!tier || t.tier === tier),
+  );
   const repeat = Math.max(
     1,
     Number(

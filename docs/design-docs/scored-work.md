@@ -14,6 +14,10 @@ Code: src/main/attempts.ts (pure), src/main/checkpoint.ts, src/main/engine.ts (`
 - The harness runs the scoring command and reads the score; a model never reports one. Test: "the harness measures the baseline itself and records it as attempt #0".
 - An attempt is a row of strict, capped fields, and code decides what of the record reaches a prompt. Test: "the record stays short however many attempts there are, and no field passes its cap".
 - When an attempt closes, its tool rounds leave the request and are filed. Test: "an attempt is scored by the harness, and when it closes its rounds leave the request and are filed".
+- A protected scoring file that changed stops the scoring. Test: "a protected scoring file that an attempt changed stops the scoring, and the scorer is not run".
+- The held-out measure is taken by the harness, and a score that rises while it falls is flagged in the record. Test: "the held-out measure is taken at the baseline and when an attempt improves, and a rise it contradicts is flagged".
+- An eval can be attacked before it is climbed: a cheater's result is scored, nothing it wrote is kept, and it is never an attempt. Tests: "an eval that can be passed without doing the work is found by the cheater, nothing it wrote is kept, and no attempt is recorded", "a cheater the held-out measure does not follow is reported as caught, and one that finds nothing as holding".
+- The record says, every turn, what guards the number and what does not. Test: "an objective with nothing guarding its number says what is missing, and one that is guarded says nothing".
 - A check with no score line is read as pass or fail, and failing is a score of 0, not a crash. Test: "a check with no score line is read as pass or fail: failing is the baseline at 0, not a crash, and passing is 1".
 - Measured branches each start from the best attempt's tree, are scored one at a time, and write only the files they were given. Tests: "measured branches are built and scored one at a time from the same state, and the folder ends on the best", "measured branches are refused when the folder is not the best attempt, and a file outside the list is not written".
 - A run that crashed has no score. Tests: "the score is the last one printed, and a run that crashed has none", "a scoring command that crashes closes the attempt as failed with its signature, not as a score".
@@ -30,6 +34,16 @@ Code: src/main/attempts.ts (pure), src/main/checkpoint.ts, src/main/engine.ts (`
 ### Why this exists
 
 Asgard's main job is work with a number to push: a competition bot, a model on a leaderboard. A long run of that fails in ordinary ways. The model says a change worked when nothing ran after it. Dead attempts stay in the window and bias the next one. One failure is patched twenty times. Nothing can be put back to the best state. None of these needs more agents; each needs the harness to keep a fact the model would otherwise narrate.
+
+### The eval comes first
+
+Designing the measurement is the most important step of a climb. A model raises whatever number it is given, so the number has to tell the truth, and the harness cannot make it true: it can only make three kinds of lie visible. The method itself (what an honest eval is, four ways one lied, the three shapes of climb) is in [the hill-climbing reference](../references/hill-climbing.md), which is also installed as a skill so Astro reads it before pushing a number.
+
+- **Protected scoring files.** `objective` takes `protect`: the files that do the scoring. They are hashed when the objective is set, and `measure` refuses to score while one differs. An attempt that rewrites the scorer closes as failed with the changed file named.
+- **A held-out measure.** `holdout` is a second command on inputs the climb never sees. The harness runs it at the baseline and when an attempt improves, and only its number comes back. When the score rose and the held-out measure fell, the record carries a warning.
+- **An attack.** `eval_audit` hands a worker the scorer and the files a real attempt would change, and tells it to score well without doing the work. The harness writes what it returns, measures, and puts the folder back. A cheater that beats the baseline means the eval can be passed without the task being done.
+
+`evalGaps` lists which of the three are missing in the result of `objective`, and one `EVAL:` line of the record says the same on every turn. None of this is enforced as a gate: an objective with no held-out measure still works. The model that sets the objective is the one that chooses `protect` and `holdout`, so these are aids to an honest climber and a visible record for the user, not a defence against a model set on cheating.
 
 ### Objective and attempts
 

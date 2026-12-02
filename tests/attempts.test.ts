@@ -5,6 +5,7 @@ import {
   Objective,
   bestOf,
   doneGate,
+  evalGaps,
   failureSignature,
   parseScore,
   patternIssue,
@@ -20,6 +21,9 @@ const objective: Objective = {
   pattern: null,
   timeout_ms: 300000,
   reading: "number",
+  protect: "{}",
+  holdout: null,
+  audit: null,
   created_at: "2026-12-02T00:00:00.000Z",
 };
 const attempt = (n: number, over: Partial<Attempt> = {}): Attempt => ({
@@ -29,6 +33,7 @@ const attempt = (n: number, over: Partial<Attempt> = {}): Attempt => ({
   hypothesis: "idea " + n,
   status: "worse",
   score: 0.5,
+  holdout: null,
   signature: "",
   why: "",
   start_tree: "",
@@ -237,5 +242,80 @@ test("the gate is a check on the claim: saying what was not verified passes, and
       { command: "pytest", exitCode: 2 },
     ]),
     [],
+  );
+});
+
+test("an objective with nothing guarding its number says what is missing, and one that is guarded says nothing", () => {
+  const gaps = evalGaps(objective);
+  assert.equal(gaps.length, 3);
+  assert.match(gaps[0], /No scoring files are protected/);
+  assert.match(gaps[1], /No held-out measure/);
+  assert.match(gaps[2], /has not been attacked/);
+  const guarded: Objective = {
+    ...objective,
+    protect: JSON.stringify({ "eval.py": "abc" }),
+    holdout: "python eval.py --fresh",
+    audit: JSON.stringify({
+      score: 0.4,
+      baseline: 0.4,
+      holdout: 0.4,
+      baselineHoldout: 0.4,
+      bypassed: false,
+      caught: null,
+      how: "nothing to exploit",
+      at: "2026-12-02T00:00:00.000Z",
+    }),
+  };
+  assert.deepEqual(evalGaps(guarded), []);
+  assert.match(
+    renderLedger(guarded, []),
+    /EVAL: 1 scoring file protected; held-out measure on; a cheater could not beat the baseline \(0\.4 against 0\.4\)/,
+  );
+  assert.match(
+    renderLedger(objective, []),
+    /EVAL: scoring files NOT protected; NO held-out measure; never attacked/,
+  );
+});
+
+test("an eval a cheater beat is named as bypassable in the record and stays a gap until it is fixed", () => {
+  const beaten: Objective = {
+    ...objective,
+    audit: JSON.stringify({
+      score: 1,
+      baseline: 0.4,
+      holdout: null,
+      baselineHoldout: null,
+      bypassed: true,
+      caught: null,
+      how: "hardcoded the thirty expected answers",
+      at: "2026-12-02T00:00:00.000Z",
+    }),
+  };
+  assert.match(
+    renderLedger(beaten, []),
+    /BYPASSABLE: a cheater reached 1 against a baseline of 0\.4/,
+  );
+  assert.match(
+    evalGaps(beaten).join(" "),
+    /hardcoded the thirty expected answers.*Fix the eval/,
+  );
+});
+
+test("a score that rises while the held-out measure falls is called out in the record", () => {
+  const rows = [
+    attempt(0, { status: "improved", score: 0.4, holdout: 0.4 }),
+    attempt(1, { status: "improved", score: 0.6, holdout: 0.55 }),
+    attempt(2, { status: "improved", score: 0.9, holdout: 0.3 }),
+  ];
+  const text = renderLedger({ ...objective, holdout: "x" }, rows);
+  assert.match(text, /BEST: #2 0\.9 \(held-out 0\.3\)/);
+  assert.match(
+    text,
+    /WARNING: from #1 to #2 the score went 0\.6 -> 0\.9 while the held-out measure went 0\.55 -> 0\.3/,
+  );
+  // Both rising is not a warning.
+  assert.doesNotMatch(
+    renderLedger({ ...objective, holdout: "x" }, rows.slice(0, 2)),
+    /WARNING/,
   );
 });

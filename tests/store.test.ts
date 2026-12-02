@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/main/store";
@@ -312,4 +312,39 @@ test("the fifty most recent conversations are listed, newest first", () => {
   assert.equal(listed[0], ids[52]);
   assert.equal(listed.includes(ids[0]), false);
   store.close();
+});
+
+test("a database from the first build with scored work gains the columns an honest eval needs and keeps its rows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asgard-store-climb-"));
+  const file = join(dir, "asgard.sqlite");
+  const first = new Store(file);
+  // The two tables as that build made them.
+  first.db.exec(
+    "DROP TABLE objectives; DROP TABLE attempts;" +
+      "CREATE TABLE objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,reading TEXT,created_at TEXT NOT NULL);" +
+      "CREATE TABLE attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,UNIQUE(session,n));" +
+      "INSERT INTO objectives VALUES('s1','spec','sh score.sh','max',NULL,300000,'number','2026-12-02T00:00:00.000Z');" +
+      "INSERT INTO attempts VALUES('a0','s1',0,'baseline','improved',10,'','','','','','','2026-12-02T00:00:00.000Z','2026-12-02T00:00:01.000Z');",
+  );
+  first.close();
+  const store = new Store(file);
+  const o = store.objective("s1")!;
+  assert.equal(o.command, "sh score.sh");
+  assert.equal(o.protect, "{}");
+  assert.equal(o.holdout, null);
+  assert.equal(o.audit, null);
+  assert.equal(store.attempts("s1")[0].score, 10);
+  assert.equal(store.attempts("s1")[0].holdout, null);
+  // And the new shape is writable on the old file.
+  const row = store.beginAttempt({
+    session: "s1",
+    hypothesis: "a new idea for the bot",
+    start_tree: "",
+  });
+  store.updateAttempt(row.id, { status: "improved", score: 12, holdout: 7 });
+  assert.equal(store.attempts("s1")[1].holdout, 7);
+  store.setAudit("s1", '{"bypassed":false}');
+  assert.equal(store.objective("s1")!.audit, '{"bypassed":false}');
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
 });

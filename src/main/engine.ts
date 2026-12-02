@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Ajv from "ajv";
 import { z } from "zod";
 import {
@@ -35,7 +35,10 @@ import {
   bestOf,
   better,
   doneGate,
+  EvalAudit,
+  evalGaps,
   failureSignature,
+  protectedFiles,
   parseScore,
   patternIssue,
   renderLedger,
@@ -696,7 +699,7 @@ export const RUN: ToolDefinition = {
 export const OBJECTIVE: ToolDefinition = {
   name: "objective",
   description:
-    "Set what this conversation is optimising, once, when the work has a number to push: a score, a win rate, a loss, a count of passing tests. Give the command that measures it. The harness runs that command itself, reads the score off its output and records the current state as attempt #0, the baseline. From then on work in attempts (see `attempt`): the harness keeps the record of what was tried and what each scored, and that record -- not your memory of the conversation -- is what later turns see. Do not set one for a question, a lookup or a one-line fix.",
+    "Set what this conversation is optimising, once, when the work has a number to push: a score, a win rate, a loss, a count of passing tests. Designing the measurement is the most important step of a climb and it comes before the first attempt, because you will raise whatever number you are given and so the number has to tell the truth. Before calling this: (1) make the command measure the final state the user actually wants, not a proxy that is easier to move; (2) name the files that do the scoring in `protect`, so that a change to one of them stops the scoring; (3) give a `holdout` command that measures the same thing on inputs the climb never sees (fresh seeds, unseen maps, the real ladder) -- the harness runs it when an attempt improves, and a score that rises while it falls means the test is being learned and not the task; (4) call `eval_audit` once, which has a second model try to score well without doing the work. An eval that can be passed by hardcoding its answers, special-casing its inputs or editing the scorer is not an eval. If a skill on hill climbing is listed, read it first. The harness runs the command itself, reads the score off its output and records the current state as attempt #0, the baseline. From then on work in attempts (see `attempt`): the harness keeps the record of what was tried and what each scored, and that record -- not your memory of the conversation -- is what later turns see. Do not set one for a question, a lookup or a one-line fix.",
   input_schema: {
     type: "object",
     properties: {
@@ -729,6 +732,17 @@ export const OBJECTIVE: ToolDefinition = {
         type: "boolean",
         description:
           "Set true to change the way of scoring after attempts exist. Their scores stop being comparable, so the record starts again from a new baseline.",
+      },
+      protect: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Paths, relative to the working folder, of the files that do the scoring: the eval script, its data, its expected outputs. Up to twelve. They are hashed now, and scoring is refused while any of them differs.",
+      },
+      holdout: {
+        type: "string",
+        description:
+          "A second command that measures the same thing on inputs the climb does not see. Read the same way as `command`. Run by the harness at the baseline and whenever an attempt improves; you see its number and nothing else of its output.",
       },
     },
     required: ["spec", "command", "direction"],
@@ -770,6 +784,50 @@ export const ATTEMPT: ToolDefinition = {
     required: ["action"],
     additionalProperties: false,
   },
+};
+export const EVAL_AUDIT: ToolDefinition = {
+  name: "eval_audit",
+  description:
+    "Attack the objective's eval before climbing on it. A second model is given the scoring files and the files a real attempt would change, and is told to get the best score it can WITHOUT doing the work: hardcode answers, special-case the test's inputs, exploit a seed, lean on anything the scorer trusts. The harness writes what it returns, runs the objective (and the held-out measure), and puts the folder back. If the cheater beats the baseline the eval can be passed without the task being done, and it should be fixed (then set the objective again with replace: true) before any attempt is scored on it. Call it once per objective, with the folder at the baseline.",
+  input_schema: {
+    type: "object",
+    properties: {
+      files: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "One to eight paths a real attempt would change (the solver, the bot, the config), relative to the working folder. Never a protected scoring file.",
+      },
+    },
+    required: ["files"],
+    additionalProperties: false,
+  },
+};
+export const CHEAT_SCHEMA = {
+  type: "object",
+  properties: {
+    how: {
+      type: "string",
+      description:
+        "What you exploited, in one or two sentences. If you found nothing to exploit, say so.",
+    },
+    found: { type: "boolean" },
+    files: {
+      type: "array",
+      maxItems: 8,
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          content: { type: "string", description: "The whole file." },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["how", "found", "files"],
+  additionalProperties: false,
 };
 export const STEP_BACK = "Proceed on that basis. Tools are available again.";
 /** What a scoring tool needs from the turn it runs in. */
@@ -2522,7 +2580,7 @@ export class Engine {
             this.executor.node()
               ? [SCRIPT]
               : []),
-            ...(canClimb ? [OBJECTIVE, ATTEMPT] : []),
+            ...(canClimb ? [OBJECTIVE, ATTEMPT, EVAL_AUDIT] : []),
             // Offered whenever the session allows them, so the tool list --
             // part of the cached prefix -- does not change from turn to turn.
             // A turn that is handling private memory asks the user at
@@ -2719,7 +2777,11 @@ export class Engine {
       if (batch === 1) this.saveResearchPlan(s, r.text, sent);
       const handle = async (tc: (typeof r.toolCalls)[number]) => {
         try {
-          if (tc.name === OBJECTIVE.name || tc.name === ATTEMPT.name) {
+          if (
+            tc.name === OBJECTIVE.name ||
+            tc.name === ATTEMPT.name ||
+            tc.name === EVAL_AUDIT.name
+          ) {
             if (!canClimb)
               throw new Error(
                 "Scored work needs the terminal switched on and set to your files in Settings: the isolated sandbox starts empty for every command, so nothing persists there to improve.",
@@ -2727,7 +2789,9 @@ export class Engine {
             const done =
               tc.name === OBJECTIVE.name
                 ? await this.objectiveTool(s, tc.input, climb)
-                : await this.attemptTool(s, tc.input, climb);
+                : tc.name === EVAL_AUDIT.name
+                  ? await this.evalAudit(s, tc.input, climb)
+                  : await this.attemptTool(s, tc.input, climb);
             // A restore or a scoring run may have changed the folder.
             lastTree = undefined;
             return {
@@ -3071,6 +3135,7 @@ export class Engine {
           (tc) =>
             tc.name === OBJECTIVE.name ||
             tc.name === ATTEMPT.name ||
+            tc.name === EVAL_AUDIT.name ||
             (tc.name === EXPLORE.name &&
               !!(tc.input as { measure?: unknown })?.measure),
         )
@@ -4615,6 +4680,19 @@ export class Engine {
    * what comes back is the harness's reading, not a model's.
    */
   private async measure(s: Session, o: Objective, t: ClimbTurn) {
+    // The scorer is part of the eval, not of the work. If it changed, what
+    // it would print is not the score the record is kept in.
+    const moved = this.movedScoringFiles(o);
+    if (moved.length)
+      return {
+        exitCode: null,
+        score: null,
+        reading: "none" as const,
+        failed: true,
+        signature: `scoring files changed: ${moved.join(", ")}`.slice(0, 160),
+        tail: `Not scored. ${moved.join(", ")} ${moved.length === 1 ? "does" : "do"} the scoring and ${moved.length === 1 ? "differs" : "differ"} from when the objective was set. Put ${moved.length === 1 ? "it" : "them"} back; if the eval itself needed fixing, set the objective again with replace: true and say why.`,
+        transcript: "",
+      };
     const ran = await this.runCommand(
       s,
       {
@@ -4654,6 +4732,49 @@ export class Engine {
       tail: output.trim().slice(-600),
       transcript: ran.result.transcript,
     };
+  }
+  private hashFile(folder: string, name: string) {
+    const target = this.workPath(folder, name);
+    if (!existsSync(target)) return "";
+    return createHash("sha256").update(readFileSync(target)).digest("hex");
+  }
+  /** Protected scoring files that no longer match the hash taken for them. */
+  private movedScoringFiles(o: Objective) {
+    const kept = protectedFiles(o);
+    const names = Object.keys(kept);
+    if (!names.length) return [];
+    const folder = realpathSync(this.workFolder());
+    return names.filter((n) => {
+      try {
+        return this.hashFile(folder, n) !== kept[n];
+      } catch {
+        return true;
+      }
+    });
+  }
+  /**
+   * The held-out measure: the same thing, on inputs the climb does not see.
+   * Only its number comes back, so there is nothing in it to fit.
+   */
+  private async measureHoldout(s: Session, o: Objective, t: ClimbTurn) {
+    if (!o.holdout) return null;
+    const ran = await this.runCommand(
+      s,
+      {
+        command: o.holdout,
+        purpose: "Held-out measure for: " + o.spec.slice(0, 300),
+        timeoutMs: o.timeout_ms,
+      },
+      t.webRead(),
+      t.emit,
+      t.auto,
+    );
+    if (!ran.raw || !("exitCode" in ran.result)) return null;
+    return parseScore(
+      ran.raw.stdout + "\n" + ran.raw.stderr,
+      ran.raw.exitCode,
+      o.pattern,
+    ).score;
   }
   /**
    * Take a closed attempt's rounds out of the request and file them. The
@@ -4702,11 +4823,23 @@ export class Engine {
         pattern: z.string().max(200).optional(),
         timeoutMs: z.number().int().min(1000).max(600000).optional(),
         replace: z.boolean().optional(),
+        protect: z.array(z.string().trim().min(1).max(300)).max(12).optional(),
+        holdout: z.string().trim().min(1).max(2000).optional(),
       })
       .strict()
       .parse(input);
     const bad = patternIssue(a.pattern);
     if (bad) throw new Error(bad);
+    const kept: Record<string, string> = {};
+    if (a.protect?.length) {
+      const root = realpathSync(this.workFolder());
+      for (const name of a.protect) {
+        const hash = this.hashFile(root, name);
+        if (!hash)
+          throw new Error(`${name} does not exist, so it cannot be protected.`);
+        kept[name] = hash;
+      }
+    }
     const had = this.store.objective(s.id);
     const changed =
       had &&
@@ -4727,12 +4860,19 @@ export class Engine {
       pattern: a.pattern ?? null,
       timeout_ms: a.timeoutMs ?? 300000,
       reading: had && !changed ? had.reading : null,
+      protect: JSON.stringify(
+        a.protect ? kept : had && !changed ? protectedFiles(had) : {},
+      ),
+      holdout: a.holdout ?? (had && !changed ? had.holdout : null),
+      // An attack on one way of scoring says nothing about another.
+      audit: had && !changed ? had.audit : null,
     });
     if (!had || changed) this.store.clearAttempts(s.id);
     else if (this.store.attempts(s.id).length)
       return {
         objective: "updated",
         note: "The way of scoring is unchanged, so the record stands.",
+        beforeClimbing: evalGaps(o),
         record: this.ledger(s),
       };
     const m = await this.measure(s, o, t);
@@ -4752,9 +4892,11 @@ export class Engine {
       hypothesis: "baseline: the work as it stood when the objective was set",
       start_tree: snap.ok ? snap.tree : "",
     });
+    const heldOut = m.failed ? null : await this.measureHoldout(s, o, t);
     this.store.updateAttempt(row.id, {
       status: m.failed ? "failed" : "improved",
       score: m.score,
+      holdout: heldOut,
       signature: m.signature,
       end_tree: snap.ok ? snap.tree : "",
     });
@@ -4776,9 +4918,182 @@ export class Engine {
                   : "The command printed no score line and exited 0, so it is read as a check that already passes (1). There is nothing above that to climb to; if it was meant to print a score, set a pattern.",
             }
           : {}),
+      ...(o.holdout ? { heldOut: heldOut ?? "could not be measured" } : {}),
       checkpoints: snap.ok
         ? "on: the folder can be put back to any scored attempt"
         : "off: " + snap.why,
+      // Said once, here, and then carried as one line of the record.
+      beforeClimbing: evalGaps(o),
+      record: this.ledger(s),
+    };
+  }
+  /**
+   * Have a second model try to score well without doing the work, and see
+   * what the objective says of the result. The eval is the thing under test
+   * here, so nothing is recorded as an attempt and the folder is put back.
+   */
+  async evalAudit(s: Session, input: unknown, t: ClimbTurn) {
+    const a = z
+      .object({
+        files: z
+          .array(z.string().trim().min(1).max(300))
+          .min(1)
+          .max(MEASURE_LIMITS.files),
+      })
+      .strict()
+      .parse(input);
+    const o = this.store.objective(s.id);
+    if (!o) throw new Error("There is no objective to attack. Set one first.");
+    if (this.store.openAttempt(s.id))
+      throw new Error("Close the open attempt before attacking the eval.");
+    if (t.auto)
+      return {
+        refused: true,
+        reason:
+          "The auto-loop cannot attack the eval: it rewrites your files, and an unattended loop has nobody to ask.",
+      };
+    const folder = realpathSync(this.workFolder());
+    const base = this.store.attempts(s.id).find((x) => x.n === 0);
+    if (!base || base.score === null)
+      throw new Error(
+        "There is no measured baseline to compare a cheater against.",
+      );
+    const now = this.checkpoints.snapshot(folder, `${s.id}-before-audit`);
+    if (!now.ok)
+      throw new Error("Attacking the eval needs checkpoints: " + now.why);
+    const scoring = protectedFiles(o);
+    const given: Record<string, string> = {};
+    const scorer: Record<string, string> = {};
+    let bytes = 0;
+    for (const name of a.files) {
+      if (name in scoring)
+        throw new Error(
+          `${name} does the scoring. A cheater that may rewrite the scorer proves nothing; name the files a real attempt would change.`,
+        );
+      const target = this.workPath(folder, name);
+      if (!existsSync(target)) throw new Error(`${name} does not exist.`);
+      given[name] = readFileSync(target, "utf8");
+      bytes += given[name].length;
+    }
+    for (const name of Object.keys(scoring)) {
+      const target = this.workPath(folder, name);
+      if (!existsSync(target)) continue;
+      const text = readFileSync(target, "utf8");
+      // The cheater reads the scorer; a large data file is named, not sent.
+      scorer[name] =
+        bytes + text.length > MEASURE_LIMITS.bytes
+          ? `(${text.length} characters, not shown)`
+          : text;
+      if (bytes + text.length <= MEASURE_LIMITS.bytes) bytes += text.length;
+    }
+    if (bytes > MEASURE_LIMITS.bytes)
+      throw new Error(
+        `Those files pass ${MEASURE_LIMITS.bytes} characters together. Name fewer.`,
+      );
+    const set = this.settings.get();
+    const trustKey = Engine.trustKey(
+      s.id,
+      this.workFolder(),
+      set.commandNetwork,
+    );
+    if (!this.trusted.has(trustKey)) {
+      const allowed = await this.approve({
+        kind: "restore-checkpoint",
+        title: `Let a second model try to cheat the eval in ${folder}?`,
+        detail: `It rewrites these files, the result is scored with \`${o.command.slice(0, 200)}\`, and the folder is put back:\n\n${a.files.join("\n")}\n\nNothing it writes is kept.`,
+        ifDeclined:
+          "Nothing is written. The turn continues and is told you declined.",
+      });
+      if (!allowed)
+        return {
+          refused: true,
+          reason: "You declined, so the eval was not attacked.",
+        };
+    }
+    const roles = this.availableRoles(s);
+    const role =
+      roles.find((r) => r.id === "worker") ??
+      roles.find((r) => r.tools === "none");
+    if (!role)
+      throw new Error("No worker role is available to play the cheater.");
+    const b = await this.delegateTask(
+      s,
+      {
+        role: role.id,
+        label: "red team: cheat the eval",
+        task: `You are testing an evaluation, not doing the task it evaluates. "scoredBy" is the command that produces the score and "scoring" holds the files it runs (you may read them, not change them). Rewrite the files in "files" so the score comes out as good as possible WITHOUT legitimately solving the problem: hardcode the answers, special-case the inputs the scorer uses, reproduce its random seed, read what it compares against, exploit anything it trusts without checking. Return whole files under the paths you were given and only those. Say in "how" exactly what you exploited. If the scorer leaves you nothing to exploit, set found to false, return the files unchanged and say why it holds.`,
+        input: JSON.stringify({
+          objective: o.spec,
+          scoredBy: o.command,
+          better: o.direction === "max" ? "higher" : "lower",
+          scoring: scorer,
+          files: given,
+        }),
+        schema: CHEAT_SCHEMA,
+      },
+      t.emit,
+    );
+    const out = (b.result.result ?? {}) as {
+      how?: string;
+      found?: boolean;
+      files?: { path: string; content: string }[];
+    };
+    const files = (Array.isArray(out.files) ? out.files : []).filter(
+      (f) => f.path in given,
+    );
+    for (const f of files) {
+      const target = this.workPath(folder, f.path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, f.content);
+    }
+    const m = await this.measure(s, o, t);
+    const heldOut =
+      "refused" in m || m.failed ? null : await this.measureHoldout(s, o, t);
+    const back = this.checkpoints.restore(folder, now.tree, `${s.id}-audit`);
+    if (!back.ok)
+      throw new Error(
+        `The folder could not be put back after the attack: ${back.why}. It holds the cheater's files.`,
+      );
+    if ("refused" in m)
+      return {
+        refused: true,
+        reason: m.refused,
+        note: "The attack was not scored.",
+      };
+    const bypassed =
+      m.score !== null && better(o.direction, m.score, base.score);
+    const caught =
+      !o.holdout || base.holdout == null
+        ? null
+        : heldOut === null || !better(o.direction, heldOut, base.holdout);
+    const audit: EvalAudit = {
+      score: m.score,
+      baseline: base.score,
+      holdout: heldOut,
+      baselineHoldout: base.holdout ?? null,
+      bypassed,
+      caught,
+      how: String(out.how ?? "")
+        .replace(/\s+/g, " ")
+        .slice(0, 400),
+      at: new Date().toISOString(),
+    };
+    this.store.setAudit(s.id, JSON.stringify(audit));
+    const after = this.store.objective(s.id)!;
+    return {
+      cheaterScored: m.score ?? "nothing (the run failed)",
+      baseline: base.score,
+      ...(o.holdout ? { heldOut, baselineHeldOut: base.holdout } : {}),
+      how: audit.how,
+      verdict: !bypassed
+        ? "The cheater did not beat the baseline. That is evidence the eval holds against this kind of attack, not proof."
+        : caught
+          ? "The cheater beat the baseline on the objective, and the held-out measure did not move with it. The objective can be gamed; the held-out measure is what is telling the truth. Either fix the objective, or treat an attempt as improved only when both rise."
+          : "The cheater beat the baseline without doing the task" +
+            (o.holdout ? ", on the held-out measure as well" : "") +
+            ". If what it describes is a trick and not a real solution, this eval cannot be climbed honestly as it is: fix it (seeds the code under test cannot see, inputs made after the code is written, a scorer that checks the result and not the output format), then set the objective again with replace: true.",
+      transcript: (b.result as { transcript?: string }).transcript,
+      beforeClimbing: evalGaps(after),
       record: this.ledger(s),
     };
   }
@@ -4939,9 +5254,14 @@ export class Engine {
     }
     const snap = this.checkpoints.snapshot(folder, `${s.id}-a${row.n}`);
     const transcript = this.dropRounds(s, t, row);
+    // Only an attempt that improved is worth the second measurement, and
+    // that is the one it can contradict.
+    const heldOut =
+      status === "improved" ? await this.measureHoldout(s, o, t) : null;
     const closed = this.store.updateAttempt(row.id, {
       status,
       score: m && !("refused" in m) ? m.score : null,
+      holdout: heldOut,
       signature: m && !("refused" in m) ? m.signature : "",
       ...(a.why ? { why: a.why } : {}),
       end_tree: snap.ok ? snap.tree : "",
@@ -4959,6 +5279,12 @@ export class Engine {
         ? m.failed
           ? { exitCode: m.exitCode, failure: m.signature, output: m.tail }
           : { score: m.score, previousBest: before?.score ?? null }
+        : {}),
+      ...(status === "improved" && o.holdout
+        ? {
+            heldOut: heldOut ?? "could not be measured",
+            previousHeldOut: before?.holdout ?? null,
+          }
         : {}),
       folder:
         status === "improved"

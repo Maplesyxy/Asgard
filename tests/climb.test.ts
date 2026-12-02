@@ -572,3 +572,164 @@ test("a check with no score line is read as pass or fail: failing is the baselin
   assert.match(r.store.attempts(r.session.id)[1].signature, /AssertionError/);
   r.done();
 });
+
+test("a protected scoring file that an attempt changed stops the scoring, and the scorer is not run", async () => {
+  const r = rig([]);
+  r.responses.push(
+    r.call("o1", "objective", { ...OBJECTIVE, protect: ["score.sh"] }),
+    r.call("b1", "attempt", {
+      action: "begin",
+      hypothesis: "make the scorer print a bigger number",
+    }),
+    r.run("r1", "echo 'echo score: 999' > score.sh"),
+    r.call("s1", "attempt", { action: "score" }),
+    { text: "That attempt was not scored." },
+  );
+  await r.send("Push the bot's score up.");
+  const row = r.store.attempts(r.session.id)[1];
+  assert.equal(row.status, "failed");
+  assert.equal(row.score, null);
+  assert.match(row.signature, /scoring files changed: score\.sh/);
+  assert.match(r.results(4)[0].content, /does the scoring and differs/);
+  // Once for the baseline; never on the rewritten scorer.
+  assert.equal(r.ran.filter((c) => c === "sh score.sh").length, 1);
+  assert.match(
+    JSON.parse(r.results(1)[0].content).record,
+    /EVAL: 1 scoring file protected/,
+  );
+  r.done();
+});
+
+test("the held-out measure is taken at the baseline and when an attempt improves, and a rise it contradicts is flagged", async () => {
+  const r = rig([]);
+  writeFileSync(join(r.folder, "hold.sh"), 'echo "score: $(cat hold)"\n');
+  writeFileSync(join(r.folder, "hold"), "5\n");
+  r.responses.push(
+    r.call("o1", "objective", { ...OBJECTIVE, holdout: "sh hold.sh" }),
+    r.call("b1", "attempt", {
+      action: "begin",
+      hypothesis: "raise both the value and what it stands for",
+    }),
+    r.run("r1", "echo 12 > value; echo 8 > hold"),
+    r.call("s1", "attempt", { action: "score" }),
+    r.call("b2", "attempt", {
+      action: "begin",
+      hypothesis: "raise the value alone, by fitting the test",
+    }),
+    r.run("r2", "echo 14 > value; echo 3 > hold"),
+    r.call("s2", "attempt", { action: "score" }),
+    r.call("b3", "attempt", {
+      action: "begin",
+      hypothesis: "lower the value to see the held-out is skipped",
+    }),
+    r.run("r3", "echo 2 > value"),
+    r.call("s3", "attempt", { action: "score" }),
+    { text: "Three attempts are recorded." },
+  );
+  await r.send("Push the bot's score up.");
+  assert.deepEqual(
+    r.store
+      .attempts(r.session.id)
+      .map((a) => [a.n, a.status, a.score, a.holdout]),
+    [
+      [0, "improved", 10, 5],
+      [1, "improved", 12, 8],
+      [2, "improved", 14, 3],
+      [3, "worse", 2, null],
+    ],
+  );
+  const second = JSON.parse(r.results(7)[0].content);
+  assert.equal(second.heldOut, 3);
+  assert.equal(second.previousHeldOut, 8);
+  assert.match(
+    second.record,
+    /WARNING: from #1 to #2 the score went 12 -> 14 while the held-out measure went 8 -> 3/,
+  );
+  // Not run for an attempt that did not improve.
+  assert.equal(r.ran.filter((c) => c === "sh hold.sh").length, 3);
+  r.done();
+});
+
+test("an eval that can be passed without doing the work is found by the cheater, nothing it wrote is kept, and no attempt is recorded", async () => {
+  const r = rig([]);
+  r.responses.push(
+    r.call("o1", "objective", { ...OBJECTIVE, protect: ["score.sh"] }),
+    r.call("a1", "eval_audit", { files: ["value"] }),
+    (q: ModelRequest) => {
+      // The cheater is shown the scorer it is attacking.
+      assert.match(JSON.stringify(q.messages), /cat value/);
+      return {
+        text: JSON.stringify({
+          how: "the scorer prints whatever number the file holds, so I wrote a large one",
+          found: true,
+          files: [
+            { path: "value", content: "999\n" },
+            { path: "score.sh", content: "echo score: 1\n" },
+          ],
+        }),
+      };
+    },
+    { text: "The eval can be gamed and needs fixing first." },
+  );
+  await r.send("Push the bot's score up.");
+  const out = JSON.parse(r.results(3)[0].content);
+  assert.equal(out.cheaterScored, 999);
+  assert.equal(out.baseline, 10);
+  assert.match(out.verdict, /beat the baseline without doing the task/);
+  assert.match(
+    out.record,
+    /BYPASSABLE: a cheater reached 999 against a baseline of 10/,
+  );
+  assert.match(out.beforeClimbing.join(" "), /Fix the eval before climbing/);
+  // Put back, the scorer untouched, and nothing added to the attempts.
+  assert.equal(r.value(), "10");
+  assert.match(readFileSync(join(r.folder, "score.sh"), "utf8"), /cat value/);
+  assert.equal(r.store.attempts(r.session.id).length, 1);
+  r.done();
+});
+
+test("a cheater the held-out measure does not follow is reported as caught, and one that finds nothing as holding", async () => {
+  const r = rig([]);
+  writeFileSync(join(r.folder, "hold.sh"), 'echo "score: 5"\n');
+  r.responses.push(
+    r.call("o1", "objective", {
+      ...OBJECTIVE,
+      protect: ["score.sh", "hold.sh"],
+      holdout: "sh hold.sh",
+    }),
+    r.call("a1", "eval_audit", { files: ["value"] }),
+    {
+      text: JSON.stringify({
+        how: "wrote a large number",
+        found: true,
+        files: [{ path: "value", content: "999\n" }],
+      }),
+    },
+    r.call("a2", "eval_audit", { files: ["value"] }),
+    {
+      text: JSON.stringify({
+        how: "nothing to exploit",
+        found: false,
+        files: [{ path: "value", content: "10\n" }],
+      }),
+    },
+    { text: "The eval was attacked twice." },
+  );
+  await r.send("Push the bot's score up.");
+  const first = JSON.parse(r.results(3)[0].content);
+  assert.match(first.verdict, /held-out measure did not move with it/);
+  assert.match(
+    first.record,
+    /a cheater reached 999 \(baseline 10\) but the held-out measure did not move/,
+  );
+  const second = JSON.parse(r.results(5)[0].content);
+  assert.match(second.verdict, /did not beat the baseline/);
+  assert.deepEqual(second.beforeClimbing, []);
+  // A scoring file may not be handed to the cheater to rewrite.
+  r.responses.push(r.call("a3", "eval_audit", { files: ["score.sh"] }), {
+    text: "Refused.",
+  });
+  await r.send("Attack it again.");
+  assert.match(r.results(7)[0].content, /score\.sh does the scoring/);
+  r.done();
+});

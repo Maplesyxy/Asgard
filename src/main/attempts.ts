@@ -119,6 +119,84 @@ export function stuck(
   seen.set(signature, states);
   return before === 2 && states.size === 3;
 }
+/** What an objective's `audit` column holds. */
+export interface EvalAudit {
+  /** What the cheater scored, and what the honest baseline scored. */
+  score: number | null;
+  baseline: number | null;
+  holdout: number | null;
+  baselineHoldout: number | null;
+  /** The cheater beat the baseline on the objective. */
+  bypassed: boolean;
+  /** The held-out measure did not move with it; null when there is none. */
+  caught: boolean | null;
+  /** The cheater's own account of what it did. */
+  how: string;
+  at: string;
+}
+export function readAudit(o: Objective): EvalAudit | null {
+  if (!o.audit) return null;
+  try {
+    return JSON.parse(o.audit) as EvalAudit;
+  } catch {
+    return null;
+  }
+}
+export function protectedFiles(o: Objective): Record<string, string> {
+  try {
+    const v = JSON.parse(o.protect || "{}");
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+/**
+ * What stands between this objective and a number that lies. A model raises
+ * whatever number it is given, so each of these is a way the number could
+ * rise without the work getting better, and nothing here yet to notice.
+ */
+export function evalGaps(o: Objective): string[] {
+  const gaps: string[] = [];
+  if (!Object.keys(protectedFiles(o)).length)
+    gaps.push(
+      "No scoring files are protected: an attempt could change the scorer and the score would still be read. Name them in `protect`.",
+    );
+  if (!o.holdout)
+    gaps.push(
+      "No held-out measure: nothing would show a score that rose by fitting the test's own inputs. Give `holdout`, a command that measures the same thing on inputs the climb never sees.",
+    );
+  const audit = readAudit(o);
+  if (!audit)
+    gaps.push(
+      "The eval has not been attacked: call eval_audit once, before the first attempt, to see what a model told to cheat can score.",
+    );
+  else if (audit.bypassed && audit.caught !== true)
+    gaps.push(
+      `A model told to cheat scored ${audit.score} against a baseline of ${audit.baseline} (${audit.how.slice(0, 160)}). Fix the eval before climbing on it.`,
+    );
+  return gaps;
+}
+/** One line on the state of the eval, shown with the record every turn. */
+function evalLine(o: Objective) {
+  const files = Object.keys(protectedFiles(o)).length;
+  const audit = readAudit(o);
+  return (
+    "EVAL: " +
+    [
+      files
+        ? `${files} scoring file${files === 1 ? "" : "s"} protected`
+        : "scoring files NOT protected",
+      o.holdout ? "held-out measure on" : "NO held-out measure",
+      !audit
+        ? "never attacked"
+        : audit.bypassed
+          ? audit.caught
+            ? `a cheater reached ${audit.score} (baseline ${audit.baseline}) but the held-out measure did not move`
+            : `BYPASSABLE: a cheater reached ${audit.score} against a baseline of ${audit.baseline}`
+          : `a cheater could not beat the baseline (${audit.score} against ${audit.baseline})`,
+    ].join("; ")
+  );
+}
 const one = (s: string, n: number) => s.replace(/\s+/g, " ").trim().slice(0, n);
 const num = (n: number | null) =>
   n === null ? "no score" : String(Number(n.toPrecision(6)));
@@ -138,10 +216,11 @@ export function renderLedger(
   const out = [
     `OBJECTIVE (${objective.direction === "max" ? "higher is better" : "lower is better"}): ${one(objective.spec, SPEC_CHARS)}`,
     `SCORED BY: ${one(objective.command, 300)}`,
+    evalLine(objective),
   ];
   const best = bestOf(objective.direction, attempts);
   const line = (a: Attempt) =>
-    `#${a.n} ${num(a.score)}: ${one(a.hypothesis, HYPOTHESIS_CHARS)}` +
+    `#${a.n} ${num(a.score)}${a.holdout === null || a.holdout === undefined ? "" : ` (held-out ${num(a.holdout)})`}: ${one(a.hypothesis, HYPOTHESIS_CHARS)}` +
     (a.diff ? ` [${one(a.diff, 60)}]` : "");
   out.push(best ? `BEST: ${line(best)}` : "BEST: nothing measured yet");
   // The path the score took: attempts that were the best when they were
@@ -196,6 +275,21 @@ export function renderLedger(
       );
     }
   }
+  // The score went up and the measure it cannot see went down: the test is
+  // being learned, not the task.
+  const held = attempts.filter(
+    (a) => a.status === "improved" && a.score !== null && a.holdout != null,
+  );
+  const last = held.at(-1);
+  const prior = held.at(-2);
+  if (
+    last &&
+    prior &&
+    better(objective.direction, prior.holdout!, last.holdout!)
+  )
+    out.push(
+      `WARNING: from #${prior.n} to #${last.n} the score went ${num(prior.score)} -> ${num(last.score)} while the held-out measure went ${num(prior.holdout)} -> ${num(last.holdout)}. The score may be rewarding something other than the goal. Look at the eval before climbing further.`,
+    );
   const open = attempts.find((a) => a.status === "running");
   if (open)
     out.push(`OPEN: #${open.n} ${one(open.hypothesis, HYPOTHESIS_CHARS)}`);
