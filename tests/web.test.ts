@@ -8,9 +8,13 @@ import { fetchPage, pinnedFetch } from "../src/main/web";
 // --- the connection goes to the validated address ---------------------------------
 /** A page server on loopback. The tests reach it under a name DNS has never heard of. */
 async function pageServer() {
-  const seen: { host: string; url: string }[] = [];
+  const seen: { host: string; url: string; agent: string }[] = [];
   const server = createServer((req, res) => {
-    seen.push({ host: String(req.headers.host), url: String(req.url) });
+    seen.push({
+      host: String(req.headers.host),
+      url: String(req.url),
+      agent: String(req.headers["user-agent"]),
+    });
     if (req.url === "/zipped") {
       res.writeHead(200, {
         "content-type": "text/html",
@@ -38,6 +42,8 @@ test("a pinned request connects to the address it was given and never resolves t
       `http://rebind.invalid:${s.port}/page`,
       "127.0.0.1",
     );
+    // A request that names no client is refused by some sites.
+    assert.equal(s.seen.at(-1)!.agent, "Asgard");
     assert.equal(r.status, 200);
     assert.match(await r.text(), /served from the pinned address/);
     // The server is still addressed by name, so virtual hosting keeps working.

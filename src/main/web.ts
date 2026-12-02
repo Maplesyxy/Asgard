@@ -209,6 +209,10 @@ export function pinnedFetch(
         method: "GET",
         signal: init.signal,
         headers: {
+          // Some sites refuse a request that names no client at all (seen
+          // live: Wikipedia answers 403). The name says nothing about the
+          // user or the machine.
+          "user-agent": "Asgard",
           ...init.headers,
           "accept-encoding": "gzip, deflate, br",
         },
