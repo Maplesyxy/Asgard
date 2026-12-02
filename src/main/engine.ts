@@ -2629,10 +2629,15 @@ export class Engine {
                     ).slice(0, 400),
                 )
             : undefined;
+        // A command the user declined is not an error and never ran, so it
+        // has no exit code either: it was being recorded as done.
+        const declined =
+          tc.name === RUN.name && !ran && /"refused":\s*true/.test(res.content);
         actions.push({
           tool: tc.name,
           target: actionTarget(tc.name, tc.input),
-          ok: !res.error && (ran ? ran.exitCode === 0 : true),
+          ok: !res.error && !declined && (ran ? ran.exitCode === 0 : true),
+          ...(declined ? { note: "declined, did not run" } : {}),
           ...(ran
             ? {
                 note: `exit ${ran.exitCode ?? "?"}${ran.tail ? ": " + ran.tail.split("\n").filter(Boolean).at(-1)!.slice(0, 120) : ""}`,

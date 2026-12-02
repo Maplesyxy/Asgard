@@ -4319,9 +4319,15 @@ test("a command after a web fetch needs approval, and a refusal is honoured", as
     return f;
   };
   const denied = build(false);
-  await denied.engine.send(
+  const refused = await denied.engine.send(
     req(denied.store.newSession("", false).id, { route: "claude" }),
   );
+  // The reply's own record says the command did not run. It used to say ok.
+  const logged = refused.messages
+    .at(-1)!
+    .meta!.actions!.find((a) => a.tool === "run")!;
+  assert.equal(logged.ok, false);
+  assert.match(logged.note ?? "", /declined/);
   assert.equal(asked.length, 1, "the pairing must prompt");
   assert.match(asked[0].command, /echo pwned/);
   const handback = JSON.stringify(denied.requests.at(-1)!.messages);
