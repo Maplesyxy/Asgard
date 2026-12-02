@@ -6,3 +6,4 @@ import "./web.test";
 import "./docgarden.test";
 import "./skills.test";
 import "./stale-summary.test";
+import "./store.test";
