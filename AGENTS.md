@@ -62,6 +62,7 @@ The full text and the reasons are in [conventions](docs/design-docs/conventions.
 - **When you find something wrong that you are not fixing now**, add it to `docs/exec-plans/tech-debt.json` with what would settle it (it renders as the [tech-debt tracker](docs/exec-plans/tech-debt-tracker.md)).
 - **Say what was verified and how.** "Tests pass" and "exercised live on a date" are different claims, and the index keeps them apart. Do not tick a milestone without the evidence written beside it.
 - **A doc-gardening pass runs weekly** (`docGardenDays`): a scan with no model for docs that name code or paths that are gone, or whose code changed after their Reviewed date. What it finds becomes a docs-only proposal. ([self-improvement](docs/design-docs/self-improvement.md))
+- **Procedures are skills.** Reinstalling the app, a live check on a scratch profile and working in a checkout someone else is editing each have a short workflow under `.claude/skills/`, with the detail in a `references/` file beside it.
 - **Do not grow this file.** A new rule goes in the design doc it belongs to; this file gets a pointer at most. `npm test` fails if it passes 130 lines or if a link in it is dead.
 - Do not add attribution lines to commits, pull requests or files.
 

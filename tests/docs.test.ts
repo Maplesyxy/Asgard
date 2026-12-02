@@ -138,3 +138,27 @@ test("a doc-gardening run may tend the rules kept beside the code, and still no 
   ])
     assert.ok(!DOC_PATHS.test(file), file);
 });
+
+// --- procedures as skills -------------------------------------------------------------
+test("each repo skill says when to use it, stays a short workflow, and its references exist", () => {
+  const dir = ".claude/skills";
+  const skills = readdirSync(resolve(process.cwd(), dir)).filter((d) =>
+    existsSync(resolve(process.cwd(), dir, d, "SKILL.md")),
+  );
+  assert.ok(skills.length >= 3);
+  for (const s of skills) {
+    const file = join(dir, s, "SKILL.md");
+    const text = read(file);
+    const head = /^---\nname: ([a-z-]+)\ndescription: (.+)\n---\n/.exec(text);
+    assert.ok(head, `${file} opens with name and description`);
+    assert.equal(head![1], s, `${file}: the name is the folder's`);
+    assert.match(head![2], /^Use when /, `${file}: says when to use it`);
+    assert.ok(text.split("\n").length <= 40, `${file} is a short workflow`);
+    assert.match(text, /\n1\. /, `${file} has numbered steps`);
+    for (const m of text.matchAll(/\]\(([^)#\s]+)\)/g))
+      assert.ok(
+        existsSync(resolve(process.cwd(), dir, s, m[1])),
+        `${file} -> ${m[1]}`,
+      );
+  }
+});
