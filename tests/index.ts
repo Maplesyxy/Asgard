@@ -1,0 +1,4 @@
+// The one entry the test build bundles. A new test file is listed here, not
+// appended to core.test.ts, so two people adding tests do not share a hunk.
+import "./core.test";
+import "./condense.test";

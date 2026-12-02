@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
 await build({
-  entryPoints: ["tests/core.test.ts"],
+  entryPoints: ["tests/index.ts"],
   outfile: "work/tests.cjs",
   bundle: true,
   platform: "node",

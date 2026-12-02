@@ -21,7 +21,7 @@ This file is a map. It is short on purpose, because it is loaded into every agen
 
 `npm install`, `npm run dev`, `npm run build`, `npm test`, `npm run dist`. Node 22 (`.nvmrc`); Node 18 cannot build.
 
-- `npm test` bundles `tests/core.test.ts` (which imports `tests/harness.test.ts`) and runs it on Electron's Node, so better-sqlite3 has the app's native ABI. Real in-memory SQLite, scripted transports, never a live paid call.
+- `npm test` bundles `tests/index.ts` (which lists `tests/core.test.ts`, `tests/harness.test.ts` through it, and `tests/condense.test.ts`; a new test file is added to that list) and runs it on Electron's Node, so better-sqlite3 has the app's native ABI. Real in-memory SQLite, scripted transports, never a live paid call.
 - `npx tsc --noEmit` and `npx prettier --check src tests` must both be clean.
 - Main and preload edits need `npm run dev` restarted; the renderer hot-reloads.
 - `npm run eval` proves the eval plumbing for free; `npm run eval -- --live` spends money and needs a key.

@@ -27,6 +27,7 @@ import {
 import { Attachments, StoredAttachment, slug } from "./attachments";
 import type { Gap, GapKind } from "../shared/types";
 import { Executor, RunResult } from "./executor";
+import { ANCHOR_FLOOR, condense } from "./condense";
 import { Curation, SkillGraph, WebsiteEntry } from "./skillgraph";
 import { SCRIPT, runScript, ToolFn } from "./script";
 import { skillsIndex, SKILLS_ROOT } from "./skills";
@@ -1858,6 +1859,72 @@ export class Engine {
     }
     return JSON.stringify(result);
   }
+  /** Outputs of commands run this turn, per session, for duplicate detection. */
+  private outputsThisTurn = new Map<string, string[]>();
+  /**
+   * Rules before any model: a command's stdout and stderr are condensed in
+   * place (see condense.ts) with the turn's earlier outputs as the duplicate
+   * window. When a rule fired, the original is filed as a sidechain node and
+   * named in the result, so nothing dropped is further than one `tree_read`;
+   * when the reduction kept under seven tenths of the paths and error lines
+   * the result says so, because that is the case where a reader should open
+   * the original before concluding anything. Outputs that the rules leave
+   * alone cost nothing here and go on to `compress` as before.
+   */
+  condenseOutput(
+    s: Session,
+    name: string,
+    command: string,
+    result: Record<string, unknown>,
+  ) {
+    const limit = this.settings.get().toolOutputTokens;
+    const prior = this.outputsThisTurn.get(s.id) ?? [];
+    const rules: string[] = [];
+    let before = 0,
+      after = 0,
+      originalText = "";
+    const ids: string[] = [];
+    let anchors: number | null = null;
+    // The window holds originals: a re-run is compared with what the
+    // command printed, not with what the orchestrator was shown.
+    const rawStdout = typeof result.stdout === "string" ? result.stdout : "";
+    for (const field of ["stderr", "stdout"] as const) {
+      const text = result[field];
+      if (typeof text !== "string" || !text) continue;
+      const c = condense(text, { command, prior, limit });
+      before += c.before;
+      after += c.after;
+      if (!c.applied.length) continue;
+      result[field] = c.text;
+      rules.push(...c.applied.filter((r) => !rules.includes(r)));
+      ids.push(...c.ids);
+      if (c.anchors !== null) anchors = c.anchors;
+      originalText +=
+        (originalText ? "\n\n" : "") + `--- ${field} ---\n` + text;
+    }
+    if (rawStdout) {
+      prior.push(rawStdout);
+      this.outputsThisTurn.set(s.id, prior.slice(-16));
+    }
+    if (!rules.length) return;
+    const original = this.sidechain(
+      s,
+      "output-" + name,
+      command.slice(0, 80) + " (full output)",
+      originalText,
+    );
+    result.condensed = {
+      rules,
+      before,
+      after,
+      original,
+      ...(anchors !== null && anchors < ANCHOR_FLOOR
+        ? {
+            note: `Only ${Math.round(anchors * 100)}% of the paths and error lines survived; tree_read the original before concluding.`,
+          }
+        : {}),
+    };
+  }
   /**
    * Fit a tool result into the orchestrator's context. A modest overflow is
    * trimmed as before; a large one is digested by the worker tier against the
@@ -2275,14 +2342,18 @@ export class Engine {
                     name: `script → ${name}`,
                   }),
               );
+              const scripted: Record<string, unknown> = {
+                stdout: ran.output,
+                calls: ran.calls,
+                ...(ran.error ? { error: ran.error } : {}),
+                ...(ran.truncated ? { truncated: true } : {}),
+              };
+              this.condenseOutput(s, "script", "script", scripted);
+              scripted.output = scripted.stdout;
+              delete scripted.stdout;
               return {
                 id: tc.id,
-                content: await this.compress(s, "script", {
-                  output: ran.output,
-                  calls: ran.calls,
-                  ...(ran.error ? { error: ran.error } : {}),
-                  ...(ran.truncated ? { truncated: true } : {}),
-                }),
+                content: await this.compress(s, "script", scripted),
                 error: false,
               };
             }
@@ -2373,16 +2444,19 @@ export class Engine {
                 emit,
                 auto,
               );
-              if ("exitCode" in ran.result)
+              if ("exitCode" in ran.result) {
+                const command = String(
+                  (tc.input as { command?: unknown })?.command ?? "",
+                ).slice(0, 400);
                 runs.push({
-                  command: String(
-                    (tc.input as { command?: unknown })?.command ?? "",
-                  ).slice(0, 400),
+                  command,
                   exitCode: ran.result.exitCode ?? null,
                   tail: (ran.result.stderr + "\n" + ran.result.stdout)
                     .trim()
                     .slice(-400),
                 });
+                this.condenseOutput(s, "run", command, ran.result);
+              }
               return {
                 id: tc.id,
                 content: await this.compress(s, "run", ran.result),
@@ -4930,6 +5004,7 @@ export class Engine {
       // the conversation becoming Claude-only for good.
       this.touchedPrivate.delete(s.id);
       this.webApproved.delete(s.id);
+      this.outputsThisTurn.delete(s.id);
       const tainted = s.context.filter((n) => n.private).map((n) => n.path);
       if (tainted.length) this.markPrivate(s);
       const initialPlanIssues = this.planIssues(s);

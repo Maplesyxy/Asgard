@@ -101,7 +101,7 @@ Both are agent skills with heavy toolchains (Remotion, ffmpeg, Chromium; Blender
 
 ## Order to do it in, if any of it is done
 
-1. Rules-first compression before the digest, and the content-class token estimate (squeez). Needs the execution-heavy suite first, or it cannot be measured.
+1. Rules-first compression before the digest, and the content-class token estimate (squeez). Done the same day: [condense command output](2026-12-01-condense-command-output.md). The execution-heavy suite is still what measures it on live turns.
 2. promptfoo provider over the headless port, which is also how that suite gets cheaper to write.
 3. Request-shape routing rules (claude-code-router).
 4. Deep interview behind deep research and high stakes (oh-my-claudecode).
