@@ -225,13 +225,16 @@ app.whenReady().then(() => {
                     : request.kind === "skill-graph-curate"
                       ? "Write it"
                       : "Spend it";
-      // A command on the user's files gets a third answer: run this one and
-      // stop asking for the conversation. Nothing else does; "always" would
-      // mean something different for each of them.
+      // A command on the user's files, a command after a web page, and a web
+      // request under private memory each get a third answer: do this one and
+      // stop asking for the conversation. The spend and improver prompts do
+      // not; "always" would mean something different for each of them.
       const always =
-        request.kind === "run-command"
+        request.kind === "run-command" || request.kind === "run-after-web"
           ? ["Run and don't ask again this conversation"]
-          : [];
+          : request.kind === "web-private"
+            ? ["Send and don't ask again this conversation"]
+            : [];
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
         title: request.title,

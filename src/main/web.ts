@@ -343,6 +343,8 @@ export interface Fetched {
   status: number;
   title: string;
   text: string;
+  /** The body as served (HTML or other), before it was made readable; capped. */
+  source?: string;
   bytes: number;
   at: string;
   truncated: boolean;
@@ -447,6 +449,9 @@ export async function fetchPage(
         .trim()
         .replace(/\s+/g, " "),
       text,
+      // Kept for callers that need the markup itself; the digest path reads
+      // `text`. Capped so a filed page stays a page, not a download.
+      source: body.slice(0, 120000),
       bytes,
       at: new Date().toISOString(),
       truncated,
