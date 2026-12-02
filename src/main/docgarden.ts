@@ -87,6 +87,19 @@ function lastChanged(repo: string, file: string): string | null {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${m.getFullYear()}-${pad(m.getMonth() + 1)}-${pad(m.getDate())}`;
 }
+/**
+ * Whether git ignores a path. A doc may rightly name a place that only
+ * exists once something has been built (`outputs/installer/`): it is absent
+ * from a fresh clone or worktree, and that is not drift. Outside a git
+ * repository nothing is ignored, so a missing path is reported as before.
+ */
+function gitIgnores(repo: string, path: string) {
+  const r = spawnSync("git", ["check-ignore", "-q", "--", path], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  return r.status === 0;
+}
 export function docDrift(repo: string): Drift[] {
   const out: Drift[] = [];
   const source = SOURCE_DIRS.flatMap((d) =>
@@ -106,7 +119,10 @@ export function docDrift(repo: string): Drift[] {
       if (PATH_RE.test(token)) {
         // A path with a wildcard or a placeholder names a pattern, not a file.
         if (/[*<>{}]|YYYY|\.\.\./.test(token)) continue;
-        if (!existsSync(join(repo, token.replace(/\/$/, ""))))
+        if (
+          !existsSync(join(repo, token.replace(/\/$/, ""))) &&
+          !gitIgnores(repo, token)
+        )
           out.push({ doc, kind: "dead-path", detail: token });
         continue;
       }

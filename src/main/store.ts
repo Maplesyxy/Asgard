@@ -40,7 +40,8 @@ export class Store {
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
   CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
-  PRAGMA user_version = 1;`);
+  PRAGMA user_version = 2;`);
+    this.migrate();
     if (!this.get("/")) {
       this.write({
         path: "/",
@@ -74,6 +75,25 @@ export class Store {
           pinned: path === "/rules",
         });
     }
+  }
+  /**
+   * Columns added since a database was first created. `CREATE TABLE IF NOT
+   * EXISTS` leaves an existing table as it is, so anything added to a table
+   * later has to be added here as well. Additive only: an older build still
+   * opens the file, because it names the columns it writes and ignores the
+   * ones it does not know.
+   */
+  private migrate() {
+    const has = (table: string, column: string) =>
+      (
+        this.db.prepare(`PRAGMA table_info(${table})`).all() as {
+          name: string;
+        }[]
+      ).some((c) => c.name === column);
+    if (!has("nodes", "summary_stale"))
+      this.db.exec(
+        "ALTER TABLE nodes ADD COLUMN summary_stale INTEGER DEFAULT 0",
+      );
   }
   get(path: string) {
     return this.db
@@ -118,9 +138,29 @@ export class Store {
     if (v.path !== "/" && !parent)
       throw new Error("Parent folder does not exist.");
     const t = now();
+    // A summary is written by whoever saves the node and is not derived
+    // again here. When the body changes and the summary arrives unchanged,
+    // the summary describes the old body, and retrieval hands summaries out
+    // in place of bodies. That is recorded rather than guessed at: the flag
+    // is set, and a write that brings a new summary clears it. Kinds whose
+    // summary is a label rather than a digest of the content are left alone.
+    const labelled =
+      v.kind === "folder" ||
+      v.kind === "skill" ||
+      v.kind === "session" ||
+      isRaw(v.path);
+    const stale = !old
+      ? 0
+      : old.summary !== v.summary
+        ? 0
+        : old.content === v.content
+          ? (old.summary_stale ?? 0)
+          : labelled || !v.content.trim()
+            ? 0
+            : 1;
     this.db
       .prepare(
-        `INSERT INTO nodes(id,parent_id,path,kind,title,content,summary,tokens,pinned,private,importance,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,summary=excluded.summary,tokens=excluded.tokens,pinned=excluded.pinned,private=excluded.private,importance=excluded.importance,updated_at=excluded.updated_at`,
+        `INSERT INTO nodes(id,parent_id,path,kind,title,content,summary,tokens,pinned,private,importance,created_at,updated_at,summary_stale) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET kind=excluded.kind,title=excluded.title,content=excluded.content,summary=excluded.summary,tokens=excluded.tokens,pinned=excluded.pinned,private=excluded.private,importance=excluded.importance,updated_at=excluded.updated_at,summary_stale=excluded.summary_stale`,
       )
       .run(
         old?.id ?? randomUUID(),
@@ -136,6 +176,7 @@ export class Store {
         v.importance ?? old?.importance ?? 1,
         old?.created_at ?? t,
         t,
+        stale,
       );
     return this.read(v.path);
   }
@@ -334,6 +375,20 @@ export class Store {
     forked.compacted = 0;
     this.saveSession(forked);
     return this.session(forked.id);
+  }
+  /**
+   * Move a conversation to another project, or to none. A session's project
+   * is one column: its own nodes live under /sessions whatever the project,
+   * so nothing in the tree moves. What the conversation already wrote into
+   * the old project (decisions, notes) stays there, because it was true of
+   * that project when it was written.
+   */
+  setProject(id: string, project: string) {
+    this.session(id);
+    const path = project.trim() ? this.project(project) : "";
+    if (project.trim() && !path) throw new Error("That is not a project name.");
+    this.db.prepare("UPDATE sessions SET project=? WHERE id=?").run(path, id);
+    return this.session(id);
   }
   /** Rename a conversation. The session node title follows it. */
   renameSession(id: string, title: string) {

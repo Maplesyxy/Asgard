@@ -45,6 +45,12 @@ export interface TreeNode {
   created_at: string;
   updated_at: string;
   last_used_at: string | null;
+  /**
+   * 1 when the body changed in a write that left the summary as it was, so
+   * the summary may describe the old body. Cleared by a write that brings a
+   * new summary. Absent on a row read by a build from before 2026-12-02.
+   */
+  summary_stale?: number;
 }
 export type NodeSummary = Omit<TreeNode, "content">;
 /**
