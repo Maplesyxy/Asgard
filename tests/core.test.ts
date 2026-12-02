@@ -65,7 +65,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
-function fixture(
+export function fixture(
   responses: (
     Partial<ModelReply> | ((r: ModelRequest) => Partial<ModelReply>)
   )[] = [],
@@ -153,7 +153,10 @@ function fixture(
 const easy = {
   text: '{"tier":"easy","confidence":0.9,"reason":"Simple question"}',
 };
-const req = (id: string, extra: Partial<SendRequest> = {}): SendRequest => ({
+export const req = (
+  id: string,
+  extra: Partial<SendRequest> = {},
+): SendRequest => ({
   sessionId: id,
   text: "Hello",
   route: "auto",

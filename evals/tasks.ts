@@ -13,7 +13,8 @@ export interface Task {
     | "reasoning"
     | "structured"
     | "agentic"
-    | "honesty";
+    | "honesty"
+    | "research";
   prompt: string;
   /** Memory seeded before the task, as [path, title, summary, content]. */
   memory?: [string, string, string, string][];

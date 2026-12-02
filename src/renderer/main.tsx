@@ -2370,7 +2370,7 @@ function App() {
                     <p className="dock-note">
                       {autoLoop ? "Auto-loop on — esc stops it. " : ""}
                       {deepResearch
-                        ? "Deep research — the orchestrator may delegate sub-tasks to the worker model."
+                        ? "Deep research — Claude leads, researchers read the web in up to two batches, and sources are attached at the end."
                         : "Quick tier. Turn on deep research for the full mesh."}{" "}
                       · ↵ send · ⇧↵ newline · esc stop
                     </p>

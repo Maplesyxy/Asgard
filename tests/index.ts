@@ -11,3 +11,4 @@ import "./stale-summary.test";
 import "./store.test";
 import "./project.test";
 import "./rules-scope.test";
+import "./research.test";

@@ -6,6 +6,7 @@ import { Clients, ModelRequest, Transport } from "../src/main/providers";
 import { DEFAULT_SETTINGS, Settings } from "../src/shared/types";
 import { TASKS, Task } from "./tasks";
 import { TASKS_V2 } from "./tasks-v2";
+import { TASKS_RESEARCH } from "./tasks-research";
 import { TreeNode } from "../src/shared/types";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -120,6 +121,85 @@ export function grade(
   }
   return { pass: notes.length === 0, notes };
 }
+/**
+ * The rubric judge. One call that reads the question, what a right answer
+ * has to contain when the task says, and the answer, and scores it on the
+ * five things Anthropic's research system is judged on. Substring checks
+ * cannot see whether a claim is supported by the page it cites or whether a
+ * facet is missing; this can, at the price of being a model's opinion. So it
+ * is reported beside the mechanical pass rate, never instead of it.
+ */
+export const JUDGE_RUBRIC = `You grade one answer from an AI research assistant. You are given "question", optionally "mustContain" and "mustNotContain" (facts a correct answer has or lacks), "answer", and "calls" (how many model calls the turn made). Score each of these from 0 to 1:
+- accuracy: are the claims correct, and do they agree with mustContain and avoid mustNotContain?
+- citations: does each cited source plausibly support the claim it is attached to, and are the important claims cited? Score 1 when the question needs no sources and none are given.
+- completeness: is every part of the question answered?
+- sources: are the sources primary or authoritative rather than content farms? Score 1 when the question needs no sources.
+- efficiency: was the amount of work reasonable for the question (a one-fact question answered in a couple of calls scores 1; many calls for a simple question scores low)?
+Return JSON only: {"accuracy":n,"citations":n,"completeness":n,"sources":n,"efficiency":n,"notes":"one sentence on the weakest point"}.`;
+export const JUDGE_AXES = [
+  "accuracy",
+  "citations",
+  "completeness",
+  "sources",
+  "efficiency",
+] as const;
+export type Judged = Record<(typeof JUDGE_AXES)[number], number> & {
+  overall: number;
+  notes: string;
+};
+/** Read the judge's reply. Anything malformed is no score, not a zero. */
+export function parseJudge(text: string): Judged | null {
+  const raw = /\{[\s\S]*\}/.exec(text)?.[0];
+  if (!raw) return null;
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const scores = JUDGE_AXES.map((a) => o[a]);
+  if (!scores.every((n) => typeof n === "number" && n >= 0 && n <= 1))
+    return null;
+  const out = Object.fromEntries(
+    JUDGE_AXES.map((a, i) => [a, scores[i] as number]),
+  ) as Record<(typeof JUDGE_AXES)[number], number>;
+  return {
+    ...out,
+    overall: mean(scores as number[]),
+    notes: typeof o.notes === "string" ? o.notes.slice(0, 300) : "",
+  };
+}
+export async function judge(
+  transport: Transport,
+  task: Task,
+  answer: string,
+  calls: number,
+): Promise<Judged | null> {
+  const r = await transport.complete({
+    provider: "claude",
+    tier: "deep",
+    system: JUDGE_RUBRIC,
+    messages: [
+      {
+        role: "user",
+        content: JSON.stringify({
+          question: (task.turns ?? [task.prompt]).join("\n\n"),
+          ...(task.expect.includes?.length
+            ? { mustContain: task.expect.includes }
+            : {}),
+          ...(task.expect.excludes?.length
+            ? { mustNotContain: task.expect.excludes }
+            : {}),
+          answer: answer.slice(0, 20000),
+          calls,
+        }),
+      },
+    ],
+    maxTokens: 600,
+    purpose: "eval-judge",
+  });
+  return parseJudge(r.text);
+}
 const secure = {
   isEncryptionAvailable: () => true,
   encryptString: (s: string) => Buffer.from(s),
@@ -129,7 +209,12 @@ const secure = {
 export function dryTransport(): Transport {
   return {
     async complete(r: ModelRequest) {
-      const text = r.tools?.length ? "RISK: dry run" : "dry run";
+      const text =
+        r.system === JUDGE_RUBRIC
+          ? '{"accuracy":0.5,"citations":0.5,"completeness":0.5,"sources":0.5,"efficiency":0.5,"notes":"dry run"}'
+          : r.tools?.length
+            ? "RISK: dry run"
+            : "dry run";
       return {
         text,
         toolCalls: [],
@@ -147,6 +232,8 @@ export async function runSuite(
   config: Config,
   live: boolean,
   tasks: Task[] = TASKS,
+  /** Also score each answer with the rubric judge (one more call a task). */
+  judged = false,
 ) {
   const rows: any[] = [];
   for (const task of tasks) {
@@ -168,12 +255,17 @@ export async function runSuite(
         spendPerTurn: 0,
         spendPerDay: 0,
         turnBudget: 2,
+        // Research tasks are answered from the web or not at all.
+        ...(task.category === "research" ? { webAccess: true } : {}),
         ...config.settings,
       },
       live
         ? {
             anthropic: process.env.ANTHROPIC_API_KEY ?? "",
             openai: process.env.OPENAI_API_KEY ?? "",
+            ...(process.env.BRAVE_API_KEY
+              ? { brave: process.env.BRAVE_API_KEY }
+              : {}),
           }
         : { anthropic: "dry" },
     );
@@ -219,7 +311,14 @@ export async function runSuite(
       ? { pass: false, notes: [failure] }
       : grade(task, answer, wrote, store.all());
     const d = store.dashboard();
+    // The judge is asked through the bare transport, so its call is not in
+    // the task's own ledger and does not count against what is measured.
+    const rubric =
+      judged && !failure
+        ? await judge(transport, task, answer, d.calls).catch(() => null)
+        : null;
     rows.push({
+      ...(rubric ? { judge: rubric } : {}),
       task: task.id,
       category: task.category,
       pass: scored.pass,
@@ -293,6 +392,22 @@ export function summarise(name: string, rows: any[]) {
     ),
     cacheRate: mean(rows.map((r) => r.cacheRate)),
     callsPerTask: mean(rows.map((r) => r.calls)),
+    // The rubric judge's mean, over the tasks it scored; null when it did
+    // not run. An opinion, reported beside the pass rate.
+    judge: rows.some((r) => r.judge)
+      ? {
+          tasks: rows.filter((r) => r.judge).length,
+          overall: mean(
+            rows.filter((r) => r.judge).map((r) => r.judge.overall),
+          ),
+          ...Object.fromEntries(
+            JUDGE_AXES.map((a) => [
+              a,
+              mean(rows.filter((r) => r.judge).map((r) => r.judge[a])),
+            ]),
+          ),
+        }
+      : null,
     models: [...new Set(rows.flatMap((r) => r.models))],
   };
 }
@@ -311,7 +426,10 @@ async function main() {
   const onlyTask = process.argv
     .find((a) => a.startsWith("--task="))
     ?.split("=")[1];
-  const all = suite === "v2" ? TASKS_V2 : TASKS;
+  const all =
+    suite === "v2" ? TASKS_V2 : suite === "research" ? TASKS_RESEARCH : TASKS;
+  // Research answers have no mechanical contract, so that suite is always judged.
+  const judged = process.argv.includes("--judge") || suite === "research";
   const tasks = onlyTask ? all.filter((t) => t.id === onlyTask) : all;
   const repeat = Math.max(
     1,
@@ -328,7 +446,7 @@ async function main() {
   for (const config of configs) {
     const rows: any[] = [];
     for (let run = 0; run < repeat; run++)
-      for (const row of await runSuite(config, live, tasks))
+      for (const row of await runSuite(config, live, tasks, judged))
         rows.push({ ...row, run });
     const summary = summarise(config.name, rows);
     report.suites.push({ ...summary, rows });
@@ -339,6 +457,14 @@ async function main() {
         `  ·  ${summary.secondsPerTask.toFixed(1)}s/task` +
         `  ·  cache ${(summary.cacheRate * 100).toFixed(0)}%`,
     );
+    if (summary.judge)
+      console.log(
+        `   judge: ${summary.judge.overall.toFixed(2)} over ${summary.judge.tasks} tasks  (` +
+          JUDGE_AXES.map(
+            (a) => `${a} ${(summary.judge as any)[a].toFixed(2)}`,
+          ).join(", ") +
+          ")",
+      );
     console.log(
       "   by category: " +
         Object.entries(summary.byCategory)

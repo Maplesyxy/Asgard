@@ -919,6 +919,66 @@ export function unfetchedCitations(
   }
   return [...missing.values()];
 }
+/** Batches of researchers one deep research turn may send. */
+export const RESEARCH_BATCHES = 2;
+/** The seat given, for one turn, to the provider the user picked. */
+export const GUEST_ROLE = "guest";
+/**
+ * What the harness can say about a researcher's result without a model: did
+ * it open pages, and does every address it cites belong to one of them. The
+ * lead is the supervisor and reads this before it trusts the result.
+ */
+export function checkResearch(result: unknown, opened: string[]) {
+  const text = typeof result === "string" ? result : JSON.stringify(result);
+  const cited = [...new Set((text.match(URL_RE) ?? []).map(normaliseUrl))];
+  const notOpened = unfetchedCitations(text, opened);
+  return {
+    pagesOpened: new Set(opened.map(normaliseUrl)).size,
+    addressesCited: cited.length,
+    citedButNotOpened: notOpened.slice(0, 5),
+    // Nothing read, or nothing said: the lead should not build on it.
+    thin: opened.length === 0 || text.trim().length < 200,
+  };
+}
+/** Said to the lead after each batch of researchers comes back. */
+export function researchPhaseNote(batch: number) {
+  return batch < RESEARCH_BATCHES
+    ? `Research batch ${batch} of ${RESEARCH_BATCHES} is back, and you are its supervisor. First judge each researcher's result on its own: its \`checked\` line says how many pages it opened and which addresses it cites without having opened; a result marked thin, or resting on pages nobody opened, is not evidence. Then say in your text which parts of the user's question are still unanswered or rest on one weak source. If there are such gaps, send ONE more batch of researchers for those gaps only, each with a four-part brief (objective, output format, sources, boundary); that is the last batch. If there are none, write the answer.`
+    : `That was the last research batch of this turn; another will be refused. Judge these results as you did the first batch, then write the answer from what was actually read, and say plainly which parts are still unverified.`;
+}
+/**
+ * The citation pass. A second, cheap call that only attaches sources: the
+ * answer's words are the lead's and may not change. What comes back is
+ * checked by code before it replaces anything (see `applyCitations`).
+ */
+export const CITATION_AGENT = `You attach sources to a finished research answer. You are given "answer" and "pages": the pages that were actually read, each with a url, a title and a digest of its text. Return the answer exactly as written, word for word, with one change: after each claim that a page supports, add a marker like [1], numbering pages in the order you first cite them. Then end with a section headed "Sources" listing each page you cited as "[n] title - url". Do not add, remove, reorder or reword anything in the answer. Leave a claim unmarked when no page supports it; do not guess. Cite only pages from "pages". Return the marked answer and nothing else.`;
+/**
+ * Accept the citation pass only if it did what it was asked and nothing else:
+ * with its markers and its Sources section taken out it must be the original
+ * answer, every address it lists must be a page that was read, and it must
+ * have marked something. Otherwise the original stands.
+ */
+export function applyCitations(
+  original: string,
+  cited: string,
+  pages: string[],
+): { text: string; ok: boolean; why: string } {
+  const keep = (why: string) => ({ text: original, ok: false, why });
+  const at = cited.search(/\n+\s*(?:#{1,6}\s*)?\**Sources\**:?\s*\n/i);
+  if (at < 0) return keep("no Sources section");
+  const body = cited.slice(0, at);
+  const sourcesPart = cited.slice(at);
+  if (!/\[\d+\]/.test(body)) return keep("nothing was marked");
+  const flat = (t: string) =>
+    t
+      .replace(/\s*\[\d+\](?:\[\d+\])*/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  if (flat(body) !== flat(original)) return keep("the answer was reworded");
+  if (unfetchedCitations(sourcesPart, pages).length)
+    return keep("a listed source was not read");
+  return { text: cited.trim(), ok: true, why: "" };
+}
 const delegation = z
   .object({
     role: z.string().max(40).default("worker"),
@@ -1561,13 +1621,37 @@ export class Engine {
    * delegation, councils, consults, reviewers and the auto-loop check at
    * once: all five pick their participants from this list.
    */
+  /** Per session: the provider picked for a deep research turn, if any. */
+  private guest = new Map<string, Provider | undefined>();
   availableRoles(s: Session): Role[] {
     const set = this.settings.get();
-    return set.roles.filter((role) => {
-      if (this.handlingPrivate(s) && !this.trusts(role.provider)) return false;
-      if (!this.hasKey(role.provider)) return false;
-      return !!this.roleModel(role).trim();
-    });
+    const picked = this.guest.get(s.id);
+    // The provider the user picked for a deep research turn sits as one
+    // more researcher, for that turn only.
+    const seat: Role[] = picked
+      ? [
+          {
+            id: GUEST_ROLE,
+            name: PROVIDER_LABEL[picked] + " researcher",
+            purpose: `Works one facet of a question on the web, as the researcher role does. The user picked ${PROVIDER_LABEL[picked]} for this turn, so give it at least one facet.`,
+            provider: picked,
+            model: "",
+            effort: "medium",
+            context: "isolated",
+            tools: "research",
+            maxTokens: 8192,
+            council: false,
+          },
+        ]
+      : [];
+    return [...set.roles.filter((r) => r.id !== GUEST_ROLE), ...seat].filter(
+      (role) => {
+        if (this.handlingPrivate(s) && !this.trusts(role.provider))
+          return false;
+        if (!this.hasKey(role.provider)) return false;
+        return !!this.roleModel(role).trim();
+      },
+    );
   }
   /**
    * Whether a provider has what it needs to be called. The pool has no key
@@ -1589,7 +1673,14 @@ export class Engine {
       modelFor(
         role.provider,
         set,
-        role.provider === "claude" ? "worker" : "deep",
+        // Researchers read and extract, which the quick model does well and
+        // cheaply; this is where a research turn spends most of its tokens.
+        // The lead on the deep tier judges what they bring back.
+        role.provider !== "claude"
+          ? "deep"
+          : role.tools === "research"
+            ? "quick"
+            : "worker",
       )
     );
   }
@@ -1611,6 +1702,8 @@ export class Engine {
     provider: Provider;
     tier: Tier;
     reason: string;
+    /** The provider the user picked, seated as a researcher this turn. */
+    guest?: Provider;
   } {
     const deep = !!(req.deepResearch || req.highStakes);
     const tier: Tier = deep ? "deep" : "quick";
@@ -1622,6 +1715,24 @@ export class Engine {
           ? "You locked this chat to Claude — deep research on Claude only."
           : "You locked this chat to Claude.",
       };
+    // Deep research is a lead that plans, sends researchers and checks
+    // their work, and only a Claude lead has those tools. Picking another
+    // provider used to give one call to that provider with the deep research
+    // label on it: no researchers, no web. Now Claude leads whatever was
+    // picked, and the picked provider works as a researcher for the turn.
+    if (req.deepResearch && req.route !== "auto" && req.route !== "claude") {
+      const picked = req.route as Provider;
+      if (!this.hasKey("claude"))
+        throw new Error(
+          `Deep research is led by Claude, and no Anthropic key is stored. Add one in Settings, or switch Deep research off to ask ${PROVIDER_LABEL[picked]} directly.`,
+        );
+      return {
+        provider: "claude",
+        tier: "deep",
+        guest: picked,
+        reason: `Deep research — Claude leads and checks the work; ${PROVIDER_LABEL[picked]} works as a researcher.`,
+      };
+    }
     if (req.route !== "auto")
       return {
         provider: req.route as Provider,
@@ -2087,6 +2198,8 @@ export class Engine {
     let webRead = false;
     // Pages read this turn, by the model, a script or a delegate.
     const sources: Source[] = [];
+    // Batches of researchers sent so far this turn (see RESEARCH_BATCHES).
+    let batches = 0;
     // Repeated identical calls and repeated errors get one corrective hint
     // each; a model that re-runs the same failing command is in a loop.
     const seen = new Map<string, number>();
@@ -2367,6 +2480,18 @@ export class Engine {
       // Tree tools are synchronous SQLite work; delegated sub-tasks are
       // provider calls, so the whole batch is awaited together and several
       // delegate calls in one turn run at the same time.
+      // Research runs in batches the harness counts: the lead plans and
+      // sends researchers, judges what comes back, and may send one more
+      // batch for the gaps. A third is refused, so a turn cannot drift into
+      // open-ended searching.
+      const researching = (tc: { name: string; input: unknown }) =>
+        tc.name === DELEGATE.name &&
+        roles.find(
+          (x) => x.id === ((tc.input as { role?: string })?.role ?? "worker"),
+        )?.tools === "research";
+      const sent = r.toolCalls.filter(researching);
+      const batch = sent.length ? ++batches : 0;
+      if (batch === 1) this.saveResearchPlan(s, r.text, sent);
       const results = await Promise.all(
         r.toolCalls.map(async (tc) => {
           try {
@@ -2638,6 +2763,10 @@ export class Engine {
             }
             if (tc.name === DELEGATE.name) {
               if (!canDelegate) throw new Error("Delegation is not available.");
+              if (researching(tc) && batch > RESEARCH_BATCHES)
+                throw new Error(
+                  `Research is limited to ${RESEARCH_BATCHES} batches of researchers a turn, and both have run. Write the answer from what was read and say which parts are unverified.`,
+                );
               if (delegated >= set.delegationLimit)
                 throw new Error(
                   `Delegation limit reached (${set.delegationLimit} sub-tasks per turn). Finish this turn yourself.`,
@@ -2650,6 +2779,13 @@ export class Engine {
               // those pages exactly as a direct fetch would.
               if (sub.fetched.length) webRead = true;
               for (const f of sub.fetched) this.noteSource(s, sources, f);
+              // What the lead needs to supervise a researcher: how much it
+              // read, and whether it cites anything it did not open.
+              if (researching(tc))
+                (sub.result as Record<string, unknown>).checked = checkResearch(
+                  sub.result.result,
+                  sub.fetched.map((f) => f.url),
+                );
               return {
                 id: tc.id,
                 content: await this.compress(s, "delegate", sub.result),
@@ -2736,8 +2872,11 @@ export class Engine {
           ...hinted.slice(0, Math.max(0, 3 - hintsGiven)),
         );
       hintsGiven += Math.min(hinted.length, Math.max(0, 3 - hintsGiven));
-      const note = hints.length
-        ? `<system-reminder>${hints.map((h) => h.text).join(" ")}</system-reminder>`
+      const phase =
+        batch && batch <= RESEARCH_BATCHES ? [researchPhaseNote(batch)] : [];
+      const said = [...hints.map((h) => h.text), ...phase];
+      const note = said.length
+        ? `<system-reminder>${said.join(" ")}</system-reminder>`
         : "";
       if (provider === "claude")
         messages.push({
@@ -2781,6 +2920,32 @@ export class Engine {
    * written to a sidechain node and only the result is handed back, so a
    * subagent can never inflate the orchestrator's context.
    */
+  /**
+   * Keep the plan a deep research turn started from. Written by code from
+   * what the lead said before its first batch and the briefs it sent, so it
+   * costs no call and survives the turn's context being cleared or briefed.
+   */
+  saveResearchPlan(s: Session, said: string, sent: { input: unknown }[]) {
+    const briefs = sent.map((tc, i) => {
+      const a = tc.input as { role?: string; label?: string; task?: string };
+      return `${i + 1}. [${a.role ?? "worker"}] ${(a.label ?? "").slice(0, 80)}\n   ${String(a.task ?? "").slice(0, 600)}`;
+    });
+    const content =
+      "PLAN (the lead's words before its first batch):\n" +
+      (said.trim() || "(none written)").slice(0, 6000) +
+      "\n\nBRIEFS SENT:\n" +
+      briefs.join("\n");
+    const path = "/sessions/" + s.date + "/" + s.id + "/research-plan";
+    this.store.write({
+      path,
+      kind: "artifact",
+      title: "Research plan",
+      content,
+      summary: `Plan and ${sent.length} researcher brief${sent.length === 1 ? "" : "s"} for a deep research turn.`,
+      private: this.handlingPrivate(s),
+    });
+    return path;
+  }
   async delegateTask(s: Session, input: unknown, emit?: Emit) {
     const a = delegation.parse(input);
     const set = this.settings.get();
@@ -5099,6 +5264,7 @@ export class Engine {
       if (s.messages.length === 1) s.title = req.text.slice(0, 70);
       this.store.saveSession(s);
       const routing = this.route(s, req);
+      this.guest.set(s.id, routing.guest);
       // Named rather than silent: withholding changes what a non-Claude model
       // can answer, so the user should be able to see why it was handicapped.
       if (tainted.length)
@@ -5513,6 +5679,66 @@ export class Engine {
             `Revised after review by ${verifier ? `${verifier.name} (${PROVIDER_LABEL[verifier.provider]})` : "the orchestrator"}; the revision has not been reviewed again.`,
           );
           this.result(answer.logId, "revised; " + issues.join("; "));
+        }
+      }
+      // The citation pass: after the lead has written and the checks have
+      // run, a quick-tier call attaches a source to each claim a page that
+      // was read supports. It may not change a word, and code decides
+      // whether it kept to that; if it did not, the lead's answer stands.
+      if (
+        req.deepResearch &&
+        provider === "claude" &&
+        !answer.refused &&
+        answer.sources.length > 0 &&
+        answer.text.trim()
+      ) {
+        emit?.({
+          sessionId: s.id,
+          type: "stage",
+          stage: "Attaching sources",
+          provider,
+        });
+        try {
+          const cited = await this.call(
+            s,
+            {
+              provider: "claude",
+              tier: "quick",
+              system: CITATION_AGENT,
+              messages: [
+                {
+                  role: "user",
+                  content: JSON.stringify({
+                    answer: answer.text,
+                    pages: Engine.sourcesForReview(answer.sources),
+                  }),
+                },
+              ],
+              maxTokens: Math.min(
+                this.settings.get().hardMaxTokens,
+                Math.ceil(answer.text.length / 3) + 1500,
+              ),
+              purpose: "citations",
+            },
+            "Citation pass over the research answer",
+          );
+          answer.totalCost += cited.cost;
+          answer.totalTokens += cited.input + cited.output;
+          const done = applyCitations(
+            answer.text,
+            cited.text,
+            answer.sources.map((x) => x.url),
+          );
+          this.result(
+            cited.logId,
+            done.ok
+              ? "sources attached"
+              : "citation pass set aside: " + done.why,
+          );
+          if (done.ok) answer.text = done.text;
+        } catch (e) {
+          // A stop is the user's; anything else leaves the answer as written.
+          if (e instanceof Stopped) throw e;
         }
       }
       s.messages.push({
