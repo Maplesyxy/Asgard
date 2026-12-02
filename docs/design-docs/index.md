@@ -22,6 +22,7 @@ Start with [core-beliefs.md](core-beliefs.md) (the principles) and [conventions.
 | [skills-and-scripts](skills-and-scripts.md) | Skill nodes, the sandboxed script tool | thin (one skills test) | not recorded | 2026-12-01 |
 | [self-improvement](self-improvement.md) | Gap ledger, worktree runs, proposals, trial and rollback, doc gardening | yes | no real-gap run recorded; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub | 2026-12-01 |
 | [side-panel](side-panel.md) | Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download | no | built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out | 2026-12-01 |
+| [interface-tests](interface-tests.md) | The run that opens the built app and drives it; the IPC guard and its tests | yes (the guard); the interface run is itself the test | scratch profile in the built app, 2026-12-02 | 2026-12-02 |
 | [headless](headless.md) | The loopback port, its token and what it cannot approve | yes | health, auth and exit-on-parent probed 2026-12-01; no real turn | 2026-12-01 |
 | [measuring](measuring.md) | The eval harness and what its numbers can and cannot say | thin | 2026-10-30, 2026-10-31 | 2026-12-01 |
 | [conventions](conventions.md) | The hard rules, in full | partly (each rule's own tests) | n/a | 2026-12-01 |

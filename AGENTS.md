@@ -21,10 +21,11 @@ This file is a map. It is short on purpose, because it is loaded into every agen
 
 `npm install`, `npm run dev`, `npm run build`, `npm test`, `npm run dist`. Node 22 (`.nvmrc`); Node 18 cannot build.
 
-- `npm test` bundles `tests/index.ts` (which lists `tests/core.test.ts`, `tests/harness.test.ts` through it, and `tests/condense.test.ts`; a new test file is added to that list) and runs it on Electron's Node, so better-sqlite3 has the app's native ABI. Real in-memory SQLite, scripted transports, never a live paid call.
+- `npm test` bundles `tests/index.ts` (which lists `tests/core.test.ts`, `tests/harness.test.ts` through it, `tests/condense.test.ts` and `tests/ipc.test.ts`; a new test file is added to that list) and runs it on Electron's Node, so better-sqlite3 has the app's native ABI. Real in-memory SQLite, scripted transports, never a live paid call.
 - `npx tsc --noEmit` and `npx prettier --check src tests` must both be clean.
 - Main and preload edits need `npm run dev` restarted; the renderer hot-reloads.
 - `npm run eval` proves the eval plumbing for free; `npm run eval -- --live` spends money and needs a key.
+- `npm run test:ui` builds, opens the app on a scratch profile and drives it; see [interface tests](docs/design-docs/interface-tests.md). Needs a display, makes no model call.
 - `electron . --smoke-test` boots the window on a scratch profile and writes `work/smoke-report.json`.
 - `electron . --headless` runs the engine with no window; see [headless](docs/design-docs/headless.md).
 
@@ -32,7 +33,7 @@ This file is a map. It is short on purpose, because it is loaded into every agen
 
 - `src/shared/types.ts`: schemas and types both processes share. The renderer imports from here and nowhere else.
 - `src/main/engine.ts`: a turn, start to finish. Most behaviour is here.
-- `src/main/`: one module per concern (`providers`, `pool`, `store`, `settings`, `executor`, `web`, `search`, `browserbase`, `attachments`, `skills`, `script`, `context`, `improve`, `headless`, `index`). The layering table in [ARCHITECTURE.md](ARCHITECTURE.md) says what may import what.
+- `src/main/`: one module per concern (`providers`, `pool`, `store`, `settings`, `executor`, `web`, `search`, `browserbase`, `attachments`, `skills`, `script`, `context`, `improve`, `headless`, `ipc`, `index`). The layering table in [ARCHITECTURE.md](ARCHITECTURE.md) says what may import what.
 - `src/renderer/main.tsx`: the whole interface. `src/preload/index.ts`: the bridge.
 - `tests/`, `evals/`, `scripts/`, `outputs/installer/` (generated DMGs).
 
