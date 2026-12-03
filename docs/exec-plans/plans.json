@@ -48,11 +48,39 @@
         {
           "n": 7,
           "step": "Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns.",
-          "done": false
+          "done": true,
+          "date": "2026-12-02",
+          "evidence": "Quick 6/7 and deep 3/3 (ladder) on unseen inputs, one reviewed turn; reports under `work/evals/`, numbers in the scored-work history. The step back and measured branches did not fire."
         },
         {
           "n": 8,
           "step": "One real objective in the installed app (a competition bot or a Kaggle folder), with a restore.",
+          "done": false
+        },
+        {
+          "n": 9,
+          "step": "The eval comes first: `protect`, `holdout` and `eval_audit`, one EVAL line in the record, and the method as a reference installed as a skill.",
+          "done": true,
+          "date": "2026-12-02",
+          "evidence": "`tests/climb.test.ts`, `tests/attempts.test.ts`, `tests/hillclimb-skill.test.ts`; used unprompted by real turns on all ladder runs."
+        },
+        {
+          "n": 10,
+          "step": "Ladder tasks, grading on unseen inputs, and scorers that run the code under test in its own process.",
+          "done": true,
+          "date": "2026-12-02",
+          "evidence": "Dry run 7/7; two cheats (patching the scorer, printing a score) score 0 against the isolated tour scorer; the suite failed a fitted answer live."
+        },
+        {
+          "n": 11,
+          "step": "Fix what the live runs broke: the `cleared` field sent to the provider, and a revision spent on an unreadable review.",
+          "done": true,
+          "date": "2026-12-02",
+          "evidence": "`tests/wire.test.ts` runs the real serialiser; a climb test holds the review rule; the reviewed run after the fix returned findings."
+        },
+        {
+          "n": 12,
+          "step": "A live task that makes the step back fire, and one that uses measured branches.",
           "done": false
         }
       ]

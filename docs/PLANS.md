@@ -48,8 +48,8 @@ Steps still open, across the active plans tracked this way:
 <!-- generated:start open-steps from docs/exec-plans/plans.json by `npm run docs` -->
 | Plan | Step | Still to do |
 | --- | --- | --- |
-| [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 7 | Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns. |
 | [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 8 | One real objective in the installed app (a competition bot or a Kaggle folder), with a restore. |
+| [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 12 | A live task that makes the step back fire, and one that uses measured branches. |
 <!-- generated:end open-steps -->
 
 Rules that keep them useful:

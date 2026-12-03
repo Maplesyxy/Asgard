@@ -829,6 +829,12 @@ export const CHEAT_SCHEMA = {
   required: ["how", "found", "files"],
   additionalProperties: false,
 };
+/**
+ * Room for a reviewer's verdict. Thinking is drawn from the same budget as
+ * the reply, and at 2048 a deep-tier reviewer spent it all before writing
+ * the JSON.
+ */
+export const REVIEW_TOKENS = 8000;
 export const STEP_BACK = "Proceed on that basis. Tools are available again.";
 /** What a scoring tool needs from the turn it runs in. */
 interface ClimbTurn {
@@ -6846,7 +6852,7 @@ export class Engine {
                     }),
                   },
                 ],
-                maxTokens: Math.min(verifier.maxTokens, 2048),
+                maxTokens: Math.min(verifier.maxTokens, REVIEW_TOKENS),
                 purpose: "review",
               }
             : {
@@ -6873,7 +6879,7 @@ export class Engine {
                     }),
                   },
                 ],
-                maxTokens: 2048,
+                maxTokens: REVIEW_TOKENS,
                 purpose: "review",
               },
           verifier
@@ -6883,15 +6889,17 @@ export class Engine {
         answer.totalCost += r.cost;
         answer.totalTokens += r.input + r.output;
         let report: z.infer<typeof review>;
+        // A verdict that cannot be read is not a finding. Revising against
+        // it spent a deep-tier turn answering "no findings were given" (the
+        // first reviewed live turn, 2026-12-02); the answer stands and is
+        // marked as not reviewed.
+        let unread = false;
         try {
           report = review.parse(parseJSON(r.text));
           this.result(r.logId, report.ok ? "review passed" : "review failed");
         } catch {
-          report = {
-            ok: false,
-            issues: ["Review did not return valid structured output."],
-            checks: [],
-          };
+          unread = true;
+          report = { ok: true, issues: [], checks: [] };
           this.result(r.logId, "schema failed");
         }
         // The reviewer names what the evidence does not show and a command
@@ -6934,6 +6942,10 @@ export class Engine {
               checksRun.push({ ...c, exitCode: null });
             }
           }
+        if (unread)
+          issues.push(
+            "The independent review did not return a readable verdict, so this answer was not reviewed.",
+          );
         if (!report.ok) {
           emit?.({
             sessionId: s.id,

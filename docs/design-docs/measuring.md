@@ -2,7 +2,7 @@
 description: The eval harness and what its numbers can and cannot say
 covers: [evals/, evals/climb.ts, scripts/eval.mjs, scripts/eval-live.cjs]
 tests: thin
-live: 2026-10-30, 2026-10-31
+live: 2026-10-30, 2026-10-31; the climb suite on 2026-12-02 (quick 6/7, deep 3/3 on the ladder tasks)
 reviewed: 2026-12-02
 ---
 # Measuring
@@ -15,7 +15,7 @@ Code: evals/, scripts/eval.mjs, scripts/eval-live.cjs.
 - The grading contract stays out of the prompt. Test: "eval tasks keep the answer out of the prompt".
 - A grader enforces the contract written before the task ran. Test: "the grader enforces the contract written before the task".
 - Report cost, speed and cache rate per task, and categories separately. Test: "the summary reports per-task cost, speed and cache rate".
-- Scored work is graded by the score the eval measures itself, never by the answer. (no test: `evals/` is outside the test bundle; the dry run of `--suite=climb` exercises it)
+- Scored work is graded by a score the eval measures itself, on inputs the task never showed, with the code under test in a process of its own. (no test: `evals/` is outside the test bundle; the dry run of `--suite=climb` exercises it)
 - An eval run switches the spend ceilings off and keeps `turnBudget` as the cap, because nobody is there to answer a prompt. (no test)
 
 ## How it works

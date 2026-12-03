@@ -55,8 +55,8 @@ The check in front of every handler lived inside the entry point, where only a r
 
 - Anything that needs a reply being written: the live turn, the panel opening itself while a block streams, stopping a turn.
 - Native dialogs: the consent prompts, the save dialog behind Download, the file picker. The pop-out window is not opened.
-- The memory browser, the usage page, attachments, and the composer's switches.
-- A second platform, a small window, or the dark theme.
+- Attachments and the composer's switches. (The memory browser opening on the tree and the usage page's totals are covered since 2026-12-02; editing a node and approving a proposal are not.)
+- A second platform or a small window. (The dark theme is covered for being applied, remembered and undone, not for how each screen looks in it.)
 - It asserts on class names in the page, so renaming one fails the run even when the screen is right.
 
 ## History

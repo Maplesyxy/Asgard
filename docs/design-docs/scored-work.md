@@ -2,7 +2,7 @@
 description: Objectives, attempts as rows, checkpoints of the working folder, the rendered record, the done-gate and the step back
 covers: [src/main/attempts.ts, src/main/checkpoint.ts, src/main/engine.ts, src/main/store.ts, evals/climb.ts]
 tests: yes; checkpoint tests run real git, climb tests run real commands in a scratch folder, and the climb eval's dry run uses the real sandbox
-live: never
+live: 2026-12-02: the climb suite on quick and deep tiers and one reviewed turn; objective, protect, holdout, eval_audit, attempts and restore all used by real turns. Measured branches (`explore` with `measure`) and the step back: never
 reviewed: 2026-12-02
 ---
 # Scored work
@@ -97,8 +97,12 @@ It checks the claim, not the work: an answer that says what was not verified pas
 
 ### Measuring it
 
-`npm run eval -- --suite=climb` runs four small folders with a scoring command (`evals/climb.ts`): a knapsack heuristic, a game bot against a reference player, two numbers to tune, and a failing check. The grade is the score the eval measures itself, through the sandbox, after putting the scoring files back; what the model said is recorded beside it and counts for nothing. Dry mode drives the real tools with a scripted model. A live run executes model-written commands unattended in the home-scope sandbox with the network off, so it is started on purpose.
+`npm run eval -- --suite=climb` runs seven small folders with a scoring command (`evals/climb.ts`). Four are a floor: one obvious change solves each. Three are a ladder (a delivery round, a job order, a dice game whose scorer is too noisy to trust), where the first idea does not reach the target.
+
+The grade is never the model's word and never the score it climbed on. The eval puts the scoring files back, measures through the sandbox, then swaps in the same scorer on inputs the task never showed (other seeds, more games, further cases) and grades on that. Both numbers are recorded; the distance between them is what was fitted to the test. Each scorer runs the code under test in a process of its own and scores what it hands back.
+
+The report also says how the turn went about it: whether it read the skill, set an objective, protected the scorer, kept a held-out measure, attacked the eval, and how many attempts it recorded. Dry mode drives the real tools with a scripted model. A live run executes model-written commands unattended in the home-scope sandbox with the network off, so it is started on purpose.
 
 ## History
 
-- Nothing dated has been recorded for this domain yet.
+- [Live runs, what they broke, and what was observed](../exec-plans/completed/2026-12-02-scored-work-history.md).

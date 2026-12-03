@@ -26,3 +26,8 @@
 ## Compaction by rules, and the tool record
 
 - From it the digest writes, ahead of anything drawn from prose: what was changed, what was tried and failed and whether a later try worked, the latest run of each command with its outcome, and what was read.
+
+## Clearing, on a real turn
+
+- 2026-12-02: the first Claude turns long enough to clear a stale result all failed with a 400 (`messages.N.cleared: Extra inputs are not permitted`). `clearStaleResults` marks the message it reduced, and the serialiser sent the mark. Clearing had only ever run under scripted transports, which do not serialise. The serialisers now drop it, and a test runs them over a cleared conversation.
+

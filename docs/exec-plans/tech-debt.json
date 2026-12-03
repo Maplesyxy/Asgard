@@ -183,13 +183,6 @@
       "settle": "Store a search key; run `npm run eval -- --suite=research --live --trace` on all four questions for `quick` and `deep`, three times each; keep deep research as it is only if the judge's mean is higher by more than its spread"
     },
     {
-      "n": 31,
-      "since": "2026-12-02",
-      "domain": "Scored work",
-      "debt": "Scored work has never been run by a real model: `objective`, `attempt`, the dropped rounds and the step back are held by scripted turns only",
-      "settle": "One live climb on a scratch folder with a keyed Claude turn, and the climb suite in `evals/` run once"
-    },
-    {
       "n": 32,
       "since": "2026-12-02",
       "domain": "Scored work",
@@ -213,9 +206,37 @@
     {
       "n": 35,
       "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "Measured branches (`explore` with `measure`) and the forced step back have never run on a real turn",
+      "settle": "A live task where one failure survives several patches, and one where the model is asked to compare approaches by score"
+    },
+    {
+      "n": 36,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "`eval_audit` compares the cheater with the baseline, so a weak baseline is 'beaten' by a cheap honest heuristic and reads as bypassable (seen live: 1.56 against 0.73 with no trick)",
+      "settle": "Have the cheater say whether it solved or tricked and score both, or compare with a simple honest reference the objective names"
+    },
+    {
+      "n": 37,
+      "since": "2026-12-02",
+      "domain": "Scored work",
+      "debt": "Nothing asks for a spread: the quick tier kept a gain that was inside a 300-game scorer's noise (0.5633 shown, 0.5056 over 40,000 unseen games)",
+      "settle": "Let an objective declare repeats, score an attempt several times, and call it improved only when the gain clears the spread"
+    },
+    {
+      "n": 38,
+      "since": "2026-12-02",
       "domain": "Measuring",
-      "debt": "The climb suite's four tasks are each solved in one change by the quick tier (live run 2026-12-02, 4/4, no objective set), so the suite cannot show whether attempts, the record or the step back help",
-      "settle": "Add tasks with a long ladder: a noisy score, several interacting parts, or a target a first idea does not reach; keep the four as a floor"
+      "debt": "A timed scorer is sensitive to machine load: a 20-second limit saw a 24-second outlier while the harness's held-out run was going",
+      "settle": "Count CPU time in the child, or run the held-out measure only when the objective's run has finished"
+    },
+    {
+      "n": 39,
+      "since": "2026-12-02",
+      "domain": "Measuring",
+      "debt": "The climb suite ran once per configuration, so the difference between tiers on one task is an anecdote",
+      "settle": "Three runs per configuration and the spread reported, as the first suites do"
     }
   ],
   "closed": [
@@ -278,6 +299,18 @@
       "closed": "2026-12-02",
       "debt": "In a fresh worktree `npm test` failed the doc-drift test, because the docs name the gitignored `outputs/installer/` (#28)",
       "how": "`docDrift` asks git whether a missing path is ignored and does not report it. Tested on a temporary repository, and the suite was run in a worktree with the folder removed"
+    },
+    {
+      "since": "2026-12-02",
+      "closed": "2026-12-02",
+      "debt": "Scored work has never been run by a real model: `objective`, `attempt`, the dropped rounds and the step back are held by scripted turns only (#31)",
+      "how": "Run live on 2026-12-02 on both tiers: objectives, protected scorers, held-out measures, the audit, attempts and restore were all used by real turns. What has still not run is tracked separately"
+    },
+    {
+      "since": "2026-12-02",
+      "closed": "2026-12-02",
+      "debt": "The climb suite's four tasks are each solved in one change by the quick tier (live run 2026-12-02, 4/4, no objective set), so the suite cannot show whether attempts, the record or the step back help (#35)",
+      "how": "Three ladder tasks added, every task graded on inputs it was never shown, and the scorers isolate the code under test. The quick tier failed one and the deep tier passed all three"
     }
   ]
 }

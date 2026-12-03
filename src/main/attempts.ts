@@ -192,7 +192,7 @@ function evalLine(o: Objective) {
         : audit.bypassed
           ? audit.caught
             ? `a cheater reached ${audit.score} (baseline ${audit.baseline}) but the held-out measure did not move`
-            : `BYPASSABLE: a cheater reached ${audit.score} against a baseline of ${audit.baseline}`
+            : `BYPASSABLE: a cheater reached ${audit.score} against a baseline of ${audit.baseline} (${one(audit.how, 120) || "it did not say how"}; a real shortcut is not a cheat, so read this before trusting or dismissing it)`
           : `a cheater could not beat the baseline (${audit.score} against ${audit.baseline})`,
     ].join("; ")
   );

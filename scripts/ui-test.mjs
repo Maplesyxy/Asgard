@@ -607,6 +607,67 @@ try {
       await page.locator(".artifact-panel").waitFor({ timeout: 3000 });
     },
   );
+  await check(
+    "the memory browser opens on the tree and closes again",
+    async () => {
+      await page.locator(".rail-foot button", { hasText: "Memory" }).click();
+      const modal = page.locator(".modal.memory");
+      await modal.waitFor({ timeout: 4000 });
+      const text = await modal.innerText();
+      for (const folder of ["Standing rules", "Projects", "Sessions"])
+        must(text.includes(folder), `the tree does not show ${folder}`);
+      await shot(page, "8-memory");
+      await modal.locator('button[aria-label="Close"]').click();
+      await modal.waitFor({ state: "detached", timeout: 3000 });
+    },
+  );
+  await check(
+    "the usage page renders its totals from the local ledger",
+    async () => {
+      await page.locator(".rail-foot button", { hasText: "Usage" }).click();
+      await page.locator("h1", { hasText: "Usage" }).waitFor({ timeout: 4000 });
+      const metrics = await page.locator(".metrics").innerText();
+      for (const label of ["Estimated spend", "Cache hit rate"])
+        must(metrics.includes(label), `no ${label} among the totals`);
+      await shot(page, "9-usage");
+    },
+  );
+  await check(
+    "the dark theme is applied to the document, remembered, and light comes back",
+    async () => {
+      await page.locator(".rail-foot button", { hasText: "Settings" }).click();
+      await page.locator("h1", { hasText: "Settings" }).waitFor();
+      await page
+        .locator(".settings-tabs button", { hasText: "Appearance" })
+        .click();
+      const pick = (name) =>
+        page.locator(".theme-picker button", { hasText: name }).click();
+      const state = () =>
+        page.evaluate(() => ({
+          applied: document.documentElement.dataset.theme,
+          stored: localStorage.getItem("asgard:theme"),
+          // The palette is custom properties on the root; the surface colour
+          // is the one every card is painted with.
+          ground: getComputedStyle(document.documentElement)
+            .getPropertyValue("--surface")
+            .trim(),
+        }));
+      await pick("light");
+      const light = await state();
+      await pick("dark");
+      const dark = await state();
+      must(dark.applied === "dark", `data-theme is ${dark.applied}`);
+      must(dark.stored === "dark", `stored theme is ${dark.stored}`);
+      must(
+        dark.ground !== light.ground,
+        `the surface colour did not change (${dark.ground})`,
+      );
+      await shot(page, "10-dark");
+      await pick("light");
+      must((await state()).applied === "light", "light did not come back");
+      return `${light.ground} -> ${dark.ground}`;
+    },
+  );
   await check("the page raised no errors of its own", async () =>
     must(errors.length === 0, errors.slice(0, 3).join(" | ")),
   );

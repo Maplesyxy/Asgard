@@ -44,15 +44,15 @@
     },
     {
       "name": "Reasoning loop and checks",
-      "grade": "C",
-      "evidence": "ReAct check, loop hints, auto-loop stops and reviewer checks all tested",
-      "holds": "Reviewer checks never run on a real turn; the ReAct check accepts any text over two characters (tracked)"
+      "grade": "B",
+      "evidence": "ReAct check, loop hints, auto-loop stops, reviewer checks, the done-gate and the unreadable-review rule all tested; on 2026-12-02 a high-stakes Claude turn that ran commands was reviewed and its revision withdrew two unsupported figures, and the done-gate sent an answer back on a real turn",
+      "holds": "Whether a reviewer-named command ran was not recorded; the step back has never fired on a real turn; the ReAct check accepts any text over two characters (tracked)"
     },
     {
       "name": "Subagents, councils, research",
-      "grade": "C",
-      "evidence": "~17 delegation and ~10 council test titles; hand-over tested",
-      "holds": "No recorded live multi-agent run; information-gain and posterior heuristics are cruder than their names (tracked) Deep research batches have never run for real (tracked)"
+      "grade": "B",
+      "evidence": "~17 delegation and ~10 council test titles; hand-over tested; on 2026-12-02 a delegated worker ran on eight real turns (the audit's cheater, on another model than the lead), its files written and scored by the harness",
+      "holds": "Councils, measured branches and deep research batches have never run for real; information-gain and posterior heuristics are cruder than their names (tracked)"
     },
     {
       "name": "Context, caching, compaction",
@@ -62,9 +62,9 @@
     },
     {
       "name": "Skills",
-      "grade": "C",
-      "evidence": "11 test titles: front matter, import from a folder, the prompt index, and a symbolic link out of the folder (which import used to follow, fixed 2026-12-02)",
-      "holds": "No skill has been recorded in use on a real turn; the rule that withholds a private skill is not covered"
+      "grade": "B",
+      "evidence": "14 test titles, now including a private skill withheld from another provider and the shipped hill-climbing reference staying importable; on 2026-12-02 real turns opened that skill with `tree_read` and followed it (objective, protected scorer, held-out measure, audit) on five of eight ladder runs",
+      "holds": "Seen in the eval's store, not yet in the installed app's own; one skill"
     },
     {
       "name": "Skill graph",
@@ -92,9 +92,9 @@
     },
     {
       "name": "Measuring (evals)",
-      "grade": "C",
-      "evidence": "3 test titles for the grader; two live runs; a rubric judge and a four-question research suite since 2026-12-02, run live once on one question",
-      "holds": "Two small suites; the first is at the ceiling for every configuration"
+      "grade": "B",
+      "evidence": "3 test titles for the grader; live runs 2026-10-30/31; a rubric judge and research suite; and since 2026-12-02 a climb suite graded on inputs the task never showed, with isolated scorers, run live on both tiers, where it separated the tiers on one task and failed a fitted answer",
+      "holds": "The climb suite is seven small tasks, one run each, so a difference between configurations is an anecdote; the first suite is at the ceiling (tracked)"
     },
     {
       "name": "Packaging",
@@ -104,9 +104,9 @@
     },
     {
       "name": "Scored work",
-      "grade": "C",
-      "evidence": "~29 test titles: checkpoints against real git, attempts and the done-gate end to end with real commands in a scratch folder",
-      "holds": "Never run by a real model on a real objective; the done-gate's reading of a claim is a word match (tracked)"
+      "grade": "B",
+      "evidence": "~45 test titles (checkpoints on real git, attempts, the done-gate, protected scorers, held-out measures and the audit end to end with real commands); on 2026-12-02 real turns on both tiers set objectives with protected scorers and held-out measures, attacked their evals, recorded attempts and restored, and were graded on unseen inputs (quick 6/7, deep 3/3 on the ladder tasks)",
+      "holds": "Measured branches and the step back have never run on a real turn; the audit cannot tell a trick from a cheap honest gain; the done-gate reads a claim by matching words (tracked)"
     }
   ],
   "layers": [
@@ -148,12 +148,16 @@
     },
     {
       "name": "`src/renderer`",
-      "grade": "C",
-      "evidence": "`npm run test:ui`: 22 checks in the built app on a scratch profile (Settings and its save, a seeded conversation, the strain note, the side panel)",
-      "holds": "Not part of `npm test`; no streamed reply, no native dialog, no memory browser, usage page, attachments or dark theme; it asserts on class names"
+      "grade": "B",
+      "evidence": "`npm run test:ui`: 25 checks in the built app on a scratch profile (the bridge, Settings and its save, a seeded conversation, the strain note, the side panel, and since 2026-12-02 the memory browser, the usage page and the dark theme)",
+      "holds": "Not part of `npm test`; no streamed reply, no native dialog, no attachments; it asserts on class names"
     }
   ],
   "trend": [
+    {
+      "date": "2026-12-02",
+      "change": "First live runs of scored work. Five domains C to B: Scored work, Measuring, Skills, Reasoning loop, Subagents. The runs found two real faults in old code (a bookkeeping field sent to the provider that failed every long Claude turn; an unreadable review that cost a revision) and one in the new eval tasks (scorers that imported the code under test), all fixed with tests. The eval now comes first: protected scorers, a held-out measure and an attack on the eval, with the method installed as a skill. Browserbase stays C: it needs a key nobody has stored."
+    },
     {
       "date": "2026-12-02",
       "change": "Scored work added for hill climbing: objectives and attempts as SQLite rows, shadow-git checkpoints with restore, a rendered record in place of raw attempt rounds, a done-gate on claims of success and a forced step back on a failure that survives three changes. New domain at C: tested, never live."

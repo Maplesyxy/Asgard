@@ -232,8 +232,13 @@ function withBreakpoint(m: Record<string, any>) {
   return { ...m, content: blocks };
 }
 /** Expand `media` into Anthropic image/document blocks ahead of the text. */
-function anthropicMessages(messages: WireMessage[]) {
-  return messages.map(({ media, cache, ...m }) => {
+export function anthropicMessages(messages: WireMessage[]) {
+  // `cleared` is the engine's own note that a message's results were reduced
+  // to pointers. It is not part of any provider's message, and Anthropic
+  // refuses a request that carries a field it does not know: every Claude
+  // turn long enough to clear a result failed with a 400 until this was
+  // dropped here (found by the first long live turn, 2026-12-02).
+  return messages.map(({ media, cache, cleared: _cleared, ...m }) => {
     const mark = (x: Record<string, any>) => (cache ? withBreakpoint(x) : x);
     if (!media?.length) return mark(m);
     const blocks: any[] = media.map((part) =>
@@ -272,10 +277,10 @@ function anthropicMessages(messages: WireMessage[]) {
  * PDF file parts; on the other OpenAI-compatible endpoints a PDF is named in
  * the text instead of being dropped silently.
  */
-function openAIMessages(messages: WireMessage[], provider: Provider) {
+export function openAIMessages(messages: WireMessage[], provider: Provider) {
   // The OpenAI-compatible endpoints cache automatically; the breakpoint flag
   // is Anthropic-only and is simply dropped here.
-  return messages.map(({ media, cache: _cache, ...m }) => {
+  return messages.map(({ media, cache: _cache, cleared: _cleared, ...m }) => {
     if (!media?.length) return m;
     const parts: any[] = [];
     const notes: string[] = [];

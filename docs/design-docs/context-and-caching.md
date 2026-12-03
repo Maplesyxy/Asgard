@@ -2,7 +2,7 @@
 description: Cache-correct ordering, standing rules listed and recalled by subject, clearing in steps, compaction from a digest, strain
 covers: [src/main/engine.ts, src/main/context.ts]
 tests: yes
-live: cache rate seen in live evals; rule recall run over a copy of the real memory 2026-12-02; digest and stepped clearing: never
+live: cache rate seen in live evals; stepped clearing on long real turns 2026-12-02 (which found that the `cleared` flag was being sent to the provider); rule recall run over a copy of the real memory 2026-12-02; digest and stepped clearing: never
 reviewed: 2026-12-02
 ---
 # Context, caching and compaction
@@ -13,6 +13,7 @@ Code: src/main/engine.ts (`run`, `compact`, `clearStaleResults`, `context`), src
 
 - The settled transcript is a byte-stable cached prefix, and what changes each turn comes after it. Test: "the settled transcript is a cacheable prefix and volatile context follows it".
 - Clearing stale results moves in steps, so the prefix is identical between moves. Test: "clearing in steps leaves the prefix byte-identical between moves".
+- The engine's notes on a message (`cache`, `cleared`) never reach a provider. Test: "a message whose results were cleared reaches a provider with no bookkeeping fields on it".
 - A tool loop carries at most one rolling breakpoint. Test: "a long tool loop carries at most one rolling breakpoint".
 - Another project's notes are not loaded unasked, and folders are never loaded. Tests: "a note pinned in one project is not loaded into another project's chats", "folders are never loaded as context entries".
 - A rule that is not pinned is listed by title and recalled only into a conversation about its subject. Test: "a rule is recalled only into a conversation about its subject".

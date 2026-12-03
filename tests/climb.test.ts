@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Checkpoints } from "../src/main/checkpoint";
-import { STEP_BACK } from "../src/main/engine";
+import { REVIEW_TOKENS, STEP_BACK } from "../src/main/engine";
 import { Executor } from "../src/main/executor";
 import { ModelReply, ModelRequest } from "../src/main/providers";
 import { Consent, ConsentRequest } from "../src/shared/types";
@@ -731,5 +731,27 @@ test("a cheater the held-out measure does not follow is reported as caught, and 
   });
   await r.send("Attack it again.");
   assert.match(r.results(7)[0].content, /score\.sh does the scoring/);
+  r.done();
+});
+
+test("a review that cannot be read is not a finding: the answer stands, is marked as not reviewed, and no revision is spent", async () => {
+  const r = rig([]);
+  r.responses.push(
+    r.run("r1", "sh score.sh"),
+    { text: "The score command prints 10." },
+    { text: "" },
+  );
+  const saved = await r.engine.send(
+    req(r.session.id, { text: "What does the score say?", highStakes: true }),
+  );
+  // The turn, its answer, the review: no fourth call to revise.
+  assert.equal(r.requests.length, 3);
+  assert.equal(r.requests[2].purpose, "review");
+  // Room for the verdict after the reviewer has thought.
+  assert.ok(REVIEW_TOKENS >= 6000);
+  const meta = saved.messages.at(-1)!.meta!;
+  assert.match(meta.issues.join(" "), /did not return a readable verdict/);
+  assert.equal(meta.verified, false);
+  assert.match(saved.messages.at(-1)!.content, /prints 10/);
   r.done();
 });

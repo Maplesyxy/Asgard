@@ -2,7 +2,7 @@
 description: ReAct check, capability switches, auto-loop, reviewer checks
 covers: [src/main/engine.ts, src/main/context.ts]
 tests: yes
-live: reviewer checks: never
+live: 2026-12-02: a high-stakes Claude turn that ran commands was reviewed, and the revision withdrew two unsupported figures; the done-gate sent one answer back on a real turn. Whether a reviewer-named command was run was not recorded. The step back: never
 reviewed: 2026-12-02
 ---
 # The reasoning loop and its checks
@@ -20,6 +20,7 @@ Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/cont
 - A check that passes costs no revision, and one that fails buys exactly one. Tests: "a reviewer's check is run by the harness and a pass costs no revision", "a reviewer's check that fails buys exactly one revision".
 - An answer that claims success is held to the commands the turn ran: see the done-gate in [scored work](scored-work.md). Test: "success claimed after a change that was then checked passes with no extra call".
 - A failure that survives three different changes forces one reply with no tools; three runs of one unchanged state do not. Test: "three runs of one unchanged failure are a repeat, not a reason to step back".
+- A review that cannot be read is not a finding: the answer stands, marked as not reviewed, and no revision is spent. Test: "a review that cannot be read is not a finding: the answer stands, is marked as not reviewed, and no revision is spent".
 - No checks are offered on a turn that ran nothing. Test: "a turn that ran nothing is reviewed as before, with no checks offered".
 
 ## How it works
@@ -46,4 +47,4 @@ On a high-stakes turn that ran commands, the reviewer is shown them (`commands`:
 
 ## History
 
-- Nothing dated has been recorded for this domain yet.
+- 2026-12-02: the first reviewed live turn got no verdict at all (the reviewer spent its 2,048 tokens thinking) and a revision was spent on it; see [scored work: history](../exec-plans/completed/2026-12-02-scored-work-history.md).

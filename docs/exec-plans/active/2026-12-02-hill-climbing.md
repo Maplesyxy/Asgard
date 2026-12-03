@@ -1,6 +1,6 @@
 # Hill climbing: a measured score, checkpoints and an attempt ledger (2026-12-02)
 
-> Status: **active**. Built and tested; nothing here has been run by a real model yet, which is what the two open steps are.
+> Status: **active**. Built, tested and run live on both tiers. Open: one real objective in the installed app, and live turns that reach the step back and measured branches.
 
 ## Goal
 
@@ -30,8 +30,12 @@ Considered and not chosen: `git stash create` in the user's repository (misses u
 - [x] 4. `explore` with `measure`: each branch returns files, the harness writes them one branch at a time, runs the objective and records an attempt, so branches are ranked by a measured score. Verified 2026-12-02: Two scripted turns in `tests/climb.test.ts`: both branches start from the baseline tree, the folder ends on the best, and a file outside the list is not written.
 - [x] 5. A climb suite in `evals/` (four folders with a scoring command), graded by the score the eval measures itself through the sandbox. Verified 2026-12-02: `npm run eval -- --suite=climb --config=quick`, dry: 4/4, real sandbox and checkpoints, measured 0.5093 to 1, 0.1425 to 0.845, 0.1177 to 0.9559 and 0 to 1 with a scripted model applying the reference change.
 - [x] 6. Plan progress as data: `docs/exec-plans/plans.json` rendered into each plan and into PLANS.md by `npm run docs`. Verified 2026-12-02: `npm run docs` writes this list; `tests/plan-steps.test.ts` holds the caps and the evidence rule.
-- [ ] 7. Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns.
+- [x] 7. Run the climb suite live, quick and deep, and record what the record, the done-gate and the step back did on real turns. Verified 2026-12-02: Quick 6/7 and deep 3/3 (ladder) on unseen inputs, one reviewed turn; reports under `work/evals/`, numbers in the scored-work history. The step back and measured branches did not fire.
 - [ ] 8. One real objective in the installed app (a competition bot or a Kaggle folder), with a restore.
+- [x] 9. The eval comes first: `protect`, `holdout` and `eval_audit`, one EVAL line in the record, and the method as a reference installed as a skill. Verified 2026-12-02: `tests/climb.test.ts`, `tests/attempts.test.ts`, `tests/hillclimb-skill.test.ts`; used unprompted by real turns on all ladder runs.
+- [x] 10. Ladder tasks, grading on unseen inputs, and scorers that run the code under test in its own process. Verified 2026-12-02: Dry run 7/7; two cheats (patching the scorer, printing a score) score 0 against the isolated tour scorer; the suite failed a fitted answer live.
+- [x] 11. Fix what the live runs broke: the `cleared` field sent to the provider, and a revision spent on an unreadable review. Verified 2026-12-02: `tests/wire.test.ts` runs the real serialiser; a climb test holds the review rule; the reviewed run after the fix returned findings.
+- [ ] 12. A live task that makes the step back fire, and one that uses measured branches.
 <!-- generated:end steps -->
 
 ## Decision log
@@ -51,10 +55,10 @@ Considered and not chosen: `git stash create` in the user's repository (misses u
 
 ## Verification
 
-Run on 2026-12-02: `npm test`, `npx tsc --noEmit`, `npx prettier --check src tests`, and `npm run eval -- --suite=climb --config=quick` in dry mode. The checkpoint tests use real git. The climb tests run real shell commands in a scratch folder under a scripted model. The dry eval runs the same tools through the real sandbox, with a scripted model that applies each task's reference change.
+Run on 2026-12-02: `npm test` (403 pass), `npx tsc --noEmit`, `npx prettier --check src tests`, the climb suite dry (7/7), and live: quick on all seven tasks, deep on the three ladder tasks, and two reviewed turns. The numbers and what the runs broke are in [the history](../completed/2026-12-02-scored-work-history.md).
 
-Not run: anything with a real model. No live eval (it spends money and runs model-written commands unattended in a home-scope sandbox, so it is started on purpose). Not rebuilt into the installed app.
+Not run: the step back and measured branches on a real turn; anything in the installed app's own window.
 
 ## Left open
 
-Steps 7 and 8 above. In the debt tracker under Scored work: no live run, the done-gate's word match, nested repositories recorded as links, the checkpoint store never pruned. Older active plans still keep their steps inline; they move to `plans.json` when next touched.
+Steps 8 and 12 above, and in the debt tracker under Scored work and Measuring: the audit's reading of a weak baseline, no spread on a score, a timed scorer under load, one run per configuration. Older active plans still keep their steps inline.
