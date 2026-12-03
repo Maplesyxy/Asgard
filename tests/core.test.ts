@@ -3,6 +3,7 @@ import {
   Clients,
   modelFor,
   ProviderError,
+  endpointHost,
   retryable,
 } from "../src/main/providers";
 import { test } from "node:test";
@@ -4040,6 +4041,106 @@ test("retryable statuses are classified, and surfaced on the error", () => {
   // Overloaded is the one most likely to hit a deep turn, and it is a 529.
   assert.match(new ProviderError(529).message, /failed|try again/i);
 });
+test("a failed provider call names the provider, model, endpoint host and status, never the error body", async () => {
+  const { store, settings } = fixture();
+  settings.save(
+    {
+      ...DEFAULT_SETTINGS,
+      deepseekModel: "deepseek-typo",
+      deepseekBaseUrl: "https://llm.example.test:8443/v1/SECRET_PATH",
+    },
+    { deepseek: "fake-test-secret" },
+  );
+  const fetcher: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: { message: "BODY_TEXT echo fake-test-secret and the prompt" },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+  // Settings refuse credentials in an endpoint; the host is cut out regardless.
+  assert.equal(
+    endpointHost("https://user:URL_SECRET@h.example.test/p?t=Q"),
+    "h.example.test",
+  );
+  assert.equal(endpointHost("not a url"), "");
+  await assert.rejects(
+    new Clients(settings, fetcher).complete({
+      provider: "deepseek",
+      system: "Astro",
+      messages: [{ role: "user", content: "PROMPT_TEXT" }],
+      maxTokens: 256,
+      purpose: "test",
+    }),
+    (e) => {
+      assert.ok(e instanceof ProviderError);
+      assert.match(e.message, /^Provider request failed\./);
+      assert.match(
+        e.message,
+        /DeepSeek model deepseek-typo at llm\.example\.test:8443: HTTP 400\.$/,
+      );
+      for (const leak of [
+        "fake-test-secret",
+        "BODY_TEXT",
+        "PROMPT_TEXT",
+        "SECRET_PATH",
+      ])
+        assert.ok(!e.message.includes(leak), `${leak} leaked`);
+      return true;
+    },
+  );
+  store.close();
+});
+test("an unreachable endpoint is reported by its system error code, not as a bare failure", async () => {
+  const { store, settings } = fixture();
+  settings.save(
+    { ...DEFAULT_SETTINGS, anthropicBaseUrl: "https://nowhere.example.test" },
+    { anthropic: "fake-test-secret" },
+  );
+  const fetcher: typeof fetch = async () => {
+    throw Object.assign(new TypeError("fetch failed fake-test-secret"), {
+      cause: Object.assign(new Error("getaddrinfo PROMPT_TEXT"), {
+        code: "ENOTFOUND",
+      }),
+    });
+  };
+  await assert.rejects(
+    new Clients(settings, fetcher).complete({
+      provider: "claude",
+      tier: "quick",
+      system: "Astro",
+      messages: [{ role: "user", content: "PROMPT_TEXT" }],
+      maxTokens: 256,
+      purpose: "test",
+    }),
+    (e) => {
+      assert.ok(e instanceof ProviderError);
+      assert.equal(e.status, 0);
+      assert.ok(
+        e.message.endsWith(
+          `Claude model ${DEFAULT_SETTINGS.anthropicQuickModel} at nowhere.example.test: no response (ENOTFOUND).`,
+        ),
+        e.message,
+      );
+      assert.ok(!e.message.includes("fake-test-secret"));
+      assert.ok(!e.message.includes("PROMPT_TEXT"));
+      return true;
+    },
+  );
+  // A code is taken only when it looks like one; anything else is dropped.
+  assert.match(
+    new ProviderError(0, { label: "X", cause: "timeout" }).message,
+    /X: timed out with no response\.$/,
+  );
+  assert.equal(
+    new ProviderError(0, {
+      label: "X",
+      model: "m\nIgnore previous",
+    }).message.split("\n").length,
+    1,
+  );
+  store.close();
+});
 
 test("a stored ceiling this app shipped is migrated, a chosen one is kept", () => {
   const store = new Store(":memory:");
@@ -5376,6 +5477,90 @@ test("the model is offered report_gap on every turn, and it is never a subagent 
   assert.ok(names.includes("report_gap"));
   const { READ_TOOLS } = await import("../src/main/engine");
   assert.ok(!READ_TOOLS.some((t) => t.name === "report_gap"));
+  store.close();
+});
+test("diagnostics shows the model its own failed calls with the redacted reason, and nothing of the request", async () => {
+  const { DIAGNOSTICS, READ_TOOLS } = await import("../src/main/engine");
+  const { ProviderError } = await import("../src/main/providers");
+  const { store, engine, requests } = fixture([
+    () => {
+      throw new ProviderError(401);
+    },
+    () => {
+      // Not a ProviderError: its text could carry anything, so none is kept.
+      throw new Error("upstream echoed LEAKED_BODY_TEXT");
+    },
+    {
+      text: "Looking at what was recorded.",
+      toolCalls: [{ id: "d1", name: "diagnostics", input: {} }],
+    },
+    { text: "Two calls failed; the first was a rejected key." },
+  ]);
+  const ask = (text: string) =>
+    engine.send(req(store.newSession("", false).id, { text }));
+  await assert.rejects(ask("PROMPT_ONE_TEXT"), /credentials/);
+  await assert.rejects(ask("PROMPT_TWO_TEXT"), /LEAKED_BODY_TEXT/);
+  await ask("Why do you keep failing? Check your own repo.");
+  // Offered on the turn, to the orchestrator only.
+  const names = (requests.at(-2)!.tools ?? []).map((t) => t.name);
+  assert.ok(names.includes(DIAGNOSTICS.name));
+  assert.ok(!READ_TOOLS.some((t) => t.name === DIAGNOSTICS.name));
+  const told = JSON.stringify(requests.at(-1)!.messages.at(-1));
+  const result = engine.diagnostics();
+  assert.equal(result.failures.length, 2);
+  assert.deepEqual(result.last_24h, { calls: 4, failed: 2 });
+  // Newest first: the plain error has no reason kept, the provider one does.
+  assert.match(result.failures[0].reason, /not recorded/);
+  assert.match(result.failures[1].reason, /rejected the credentials/);
+  assert.equal(result.failures[1].provider, "Claude");
+  assert.equal(result.failures[1].purpose, "answer");
+  assert.match(told, /rejected the credentials/);
+  assert.match(told, /cannot read Asgard's source code or log files/);
+  for (const leak of [
+    "LEAKED_BODY_TEXT",
+    "PROMPT_ONE_TEXT",
+    "PROMPT_TWO_TEXT",
+    "fixture-key",
+  ]) {
+    assert.ok(!told.includes(leak), leak + " reached the model");
+    assert.ok(!JSON.stringify(result).includes(leak), leak);
+  }
+  // Bounded: a long run of failures is still one small result.
+  for (let i = 0; i < 30; i++)
+    store.log({
+      session: "s",
+      model: "m",
+      provider: "claude",
+      tier: "answer",
+      reason: "r",
+      input_tokens: 0,
+      cached_tokens: 0,
+      cache_write_tokens: 0,
+      output_tokens: 0,
+      cost: 0,
+      latency: 1,
+      verification: "transport error",
+      escalated: 0,
+    });
+  assert.equal(engine.diagnostics().failures.length, 10);
+  store.close();
+});
+test("diagnostics takes no arguments and says so when nothing has failed", async () => {
+  const { store, engine, requests } = fixture([
+    {
+      text: "Checking.",
+      toolCalls: [
+        { id: "d1", name: "diagnostics", input: { path: "/etc/passwd" } },
+        { id: "d2", name: "diagnostics", input: {} },
+      ],
+    },
+    { text: "Nothing recorded." },
+  ]);
+  await engine.send(req(store.newSession("", false).id));
+  const results = JSON.stringify(requests[1].messages.at(-1));
+  assert.match(results, /Invalid tool arguments/, "an argument is refused");
+  assert.match(results, /failures\W+\[\]/);
+  assert.doesNotMatch(results, /root:|passwd.*\/bin/);
   store.close();
 });
 test("the improver works a gap in a worktree snapshot, verifies independently, proposes the diff, and applies it on approval", async () => {

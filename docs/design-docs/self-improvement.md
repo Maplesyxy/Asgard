@@ -2,8 +2,8 @@
 description: Gap ledger, worktree runs, proposals, trial and rollback, doc gardening
 covers: [src/main/improve.ts, src/main/engine.ts, src/main/index.ts]
 tests: yes
-live: three gaps worked and applied by the installed app on its own, 2026-12-01 and 2026-12-02; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub
-reviewed: 2026-12-01
+live: three gaps worked and applied by the installed app on its own, 2026-12-01 and 2026-12-02; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub; diagnostics: scripted tests only, never called on a real turn
+reviewed: 2026-12-02
 ---
 # Self-improvement
 
@@ -17,6 +17,7 @@ Code: src/main/improve.ts, src/main/engine.ts (`recordGap`), src/main/index.ts (
 - A change that crashes the next start, or does not build, is taken back out. Tests: "an applied improvement that crashes the next start is rolled back", "an improvement that does not build is taken back out at once".
 - Every applied change and rollback is written to the changelog in the source. Test: "an applied change, and its rollback, are written to the changelog in the source".
 - The improver is not an agent tool; `report_gap` is, and never for a subagent. Test: "the model is offered report_gap on every turn, and it is never a subagent tool".
+- `diagnostics` shows the model its own failed calls from the call log and nothing of a request: the reason is a redacted `ProviderError` message or absent, it takes no arguments, and it is never a subagent tool. Tests: "diagnostics shows the model its own failed calls with the redacted reason, and nothing of the request", "diagnostics takes no arguments and says so when nothing has failed".
 - A doc-gardening run may change only the docs. Test: "a doc-gardening run is briefed to follow the code and may only change the docs".
 - A docs pull request pushes the docs change alone and asks first. Test: "a doc-gardening pull request pushes the docs change alone, asks first, and stays a proposal either way".
 - Off means off, and the daily cap holds. Test: "the improver refuses when self-improvement is off, when the cap is spent, and records a failed run that produced nothing".
@@ -30,6 +31,12 @@ Asgard keeps a ledger of what it could not do. A gap is recorded from four place
 In a private chat the detail is withheld and only the title is kept, because the detail is what a coding agent later reads. One report is answered instead of recorded: a `report_gap` whose title is about running commands or reaching local files while `settings.execution` is off (`settingGap` in `engine.ts`). The result says `recorded: false`, names the setting, and states the two things that hold either way: an interactive login needs the user's own terminal because stdin is closed, and a file can be attached.
 
 The match is on the title only and only with execution off, so with it on the same report is a real gap and is recorded.
+
+### Diagnostics
+
+Asked why Asgard itself keeps failing, the model had nothing to look at: no tool reaches the source or a log, so it guessed at causes and then reported the gap. The `diagnostics` tool (`DIAGNOSTICS` in `engine.ts`, offered beside `report_gap` on every turn) is the one view it has. It returns the ten newest rows of the call log whose call failed in transport (time, provider, model, purpose, seconds), how many calls were made and failed in the last day, and a note stating the boundary: the source and log files are not readable from a chat, a cause the rows do not show is unknown rather than guessed, and what the user saw goes to `report_gap` so the improver, which does read the source, can look.
+
+The reason on a row is the `ProviderError` message, which is built from a status and a cause and is what the user was already shown. It is held in memory for the current run only (`failureReasons`, fifty at most), so a failure from before the last start says its reason was not recorded. An error that is not a `ProviderError` has no reason kept, because its text is not known to be free of the request. Nothing new is written to disk, the call log's `reason` and session columns are not returned, and the tool reads no file and makes no call.
 
 `Improver` (`src/main/improve.ts`) turns an open gap into a proposal. It is not an agent tool and Astro cannot call it: it is a main-process subsystem triggered by fresh gaps (debounced, bounded by `improveRunsPerDay`, off when `selfImprove` is `off`). A run creates a git worktree on a new branch from HEAD, snapshots the working tree onto it (uncommitted changes and untracked files included, committed as a baseline) so the agent works on the code that is actually running, symlinks `node_modules`, and hands the gap to a coding agent -- the Claude Code CLI in `-p` mode with edit tools and a short allowlist of build/test commands.
 

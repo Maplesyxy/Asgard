@@ -80,6 +80,7 @@ import {
   MediaPart,
   ModelReply,
   ModelRequest,
+  ProviderError,
   Stopped,
   ToolDefinition,
   Transport,
@@ -624,6 +625,28 @@ export const REPORT_GAP: ToolDefinition = {
     additionalProperties: false,
   },
 };
+/**
+ * The model's one view of Asgard itself: the call log's failed rows. Asked to
+ * find out why Asgard misbehaved, it had nothing to look at and guessed. This
+ * reads what is already recorded (no prompt, no payload, no provider error
+ * body: a failure's reason is the redacted `ProviderError` message the user
+ * was shown) and states the boundary: the source and log files stay out of
+ * reach, and the improver is the one that reads the code.
+ */
+export const DIAGNOSTICS: ToolDefinition = {
+  name: "diagnostics",
+  description:
+    "See what Asgard recorded about its own recent failures: model calls that failed, each with its time, provider, model, purpose and, where this run of the app saw it, the reason (an HTTP status, a timeout, a rejected key). Call it when the user reports an error, a failed or missing reply, or asks you to find out why Asgard misbehaved, before you offer a cause. This is everything you can see of Asgard itself: you cannot read its source code or its log files, so say that plainly, report what the records show, and do not guess a root cause beyond them. If the records do not explain the problem, call report_gap with what the user saw, so the improver, which does read the source, can look.",
+  input_schema: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+};
+export const DIAGNOSTICS_NOTE =
+  "These are the call log's failed rows and nothing else. You cannot read Asgard's source code or log files from a chat. Report what is here; where it does not explain what the user saw, say the cause is unknown rather than guessing, ask for the exact error text on screen, and record it with report_gap.";
+/** How many failed calls one diagnostics result carries. */
+export const DIAGNOSTICS_ROWS = 10;
 /**
  * A reported gap whose title is about running commands or reaching local
  * files. With execution switched off that is a setting, not missing code, and
@@ -1836,7 +1859,7 @@ export class Engine {
       return { ...r, logId: id, cost };
     } catch (e) {
       this.reserved = Math.max(0, this.reserved - reservation);
-      this.store.log({
+      const failed = this.store.log({
         session: session.id,
         model:
           modelFor(req.provider, s, req.tier) || PROVIDER_LABEL[req.provider],
@@ -1852,8 +1875,40 @@ export class Engine {
         verification: e instanceof Stopped ? "stopped" : "transport error",
         escalated: Number(escalated),
       });
+      // Only a ProviderError's message is kept: it is built from a status
+      // and a cause, never from the provider's body. Any other error's text
+      // is not known to be free of the request, so it is not kept at all.
+      if (e instanceof ProviderError) {
+        this.failureReasons.set(failed, e.message);
+        if (this.failureReasons.size > 50)
+          this.failureReasons.delete(this.failureReasons.keys().next().value!);
+      }
       throw e;
     }
+  }
+  /** Redacted reasons for failed calls, by call id. This run only, in memory. */
+  private failureReasons = new Map<string, string>();
+  /**
+   * What the `diagnostics` tool returns: the newest failed calls from the
+   * call log and how they compare with the last day's traffic. Read-only,
+   * and built from columns that never held a prompt or a payload.
+   */
+  diagnostics() {
+    const day = new Date(Date.now() - 86_400_000).toISOString();
+    return {
+      failures: this.store.failedCalls(DIAGNOSTICS_ROWS).map((c) => ({
+        at: c.timestamp,
+        provider: PROVIDER_LABEL[c.provider as Provider] ?? c.provider,
+        model: c.model,
+        purpose: c.tier,
+        seconds: Math.round(c.latency / 100) / 10,
+        reason:
+          this.failureReasons.get(c.id) ??
+          "not recorded (the call failed before this start of the app, or outside the provider)",
+      })),
+      last_24h: this.store.callCounts(day),
+      note: DIAGNOSTICS_NOTE,
+    };
   }
   result(id: string, status: string) {
     this.store.db
@@ -2608,6 +2663,7 @@ export class Engine {
               ? [
                   ...TOOLS,
                   REPORT_GAP,
+                  DIAGNOSTICS,
                   delegateTool(roles),
                   ...(canBranch
                     ? [
@@ -2620,7 +2676,7 @@ export class Engine {
                     : []),
                   ...(canConvene ? [COUNCIL, IDEATE] : []),
                 ]
-              : [...TOOLS, REPORT_GAP],
+              : [...TOOLS, REPORT_GAP, DIAGNOSTICS],
           ),
           maxTokens: budget,
           thinking: set.thinking,
@@ -2857,6 +2913,16 @@ export class Engine {
             return {
               id: tc.id,
               content: await this.compress(s, "script", scripted),
+              error: false,
+            };
+          }
+          if (tc.name === DIAGNOSTICS.name) {
+            z.object({})
+              .strict()
+              .parse(tc.input ?? {});
+            return {
+              id: tc.id,
+              content: JSON.stringify(this.diagnostics()),
               error: false,
             };
           }

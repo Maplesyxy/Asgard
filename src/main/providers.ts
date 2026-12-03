@@ -126,17 +126,86 @@ export interface Transport {
 /** 408/409/429 and anything 5xx are worth another attempt; 4xx is not. */
 export const retryable = (status: number) =>
   status === 408 || status === 409 || status === 429 || status >= 500;
+/**
+ * What a failed call was aimed at and how it failed, said beside the generic
+ * sentence so the banner names something the user can check. Built only from
+ * what this app already holds or decides: the provider's label, the model id
+ * and endpoint host from Settings, the HTTP status and a system error code.
+ * Never the provider's error body, the endpoint's path or query, or a key.
+ */
+export interface FailureDetail {
+  label?: string;
+  model?: string;
+  /** Host (and port) of the configured endpoint. */
+  host?: string;
+  /** A system error code such as ENOTFOUND, or "timeout". */
+  cause?: string;
+}
+/** Host of a configured endpoint: no path, query or userinfo. */
+export function endpointHost(baseURL: string | undefined) {
+  try {
+    return new URL(baseURL ?? "").host;
+  } catch {
+    return "";
+  }
+}
+const CODE = /^[A-Z][A-Z0-9_]{2,39}$/;
+/**
+ * Why no response arrived: "timeout", or the system error code found on the
+ * error's cause chain (ENOTFOUND, ECONNREFUSED, a TLS code). A code is a fixed
+ * identifier; messages are never read, because they can quote the request.
+ */
+export function failureCause(e: unknown): string | undefined {
+  if (
+    e instanceof Anthropic.APIConnectionTimeoutError ||
+    e instanceof OpenAI.APIConnectionTimeoutError
+  )
+    return "timeout";
+  let at: any = e;
+  for (let depth = 0; at && typeof at === "object" && depth < 5; depth++) {
+    if (typeof at.code === "string" && CODE.test(at.code)) return at.code;
+    at = at.cause;
+  }
+  return undefined;
+}
+const plain = (v: string | undefined) =>
+  (v ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 80);
+function failureSuffix(status: number, d: FailureDetail) {
+  const label = plain(d.label);
+  const model = plain(d.model);
+  const host = plain(d.host);
+  const target = [
+    label,
+    model ? `model ${model}` : "",
+    host ? `at ${host}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const cause = plain(d.cause);
+  const how = status
+    ? `HTTP ${status}`
+    : cause === "timeout"
+      ? "timed out with no response"
+      : cause
+        ? `no response (${cause})`
+        : "no response";
+  return ` ${target ? target + ": " : ""}${how}.`;
+}
 export class ProviderError extends Error {
   readonly retryable: boolean;
-  constructor(public status: number) {
+  constructor(
+    public status: number,
+    readonly detail?: FailureDetail,
+  ) {
     super(
-      status === 401 || status === 403
+      (status === 401 || status === 403
         ? "Provider rejected the credentials. Check Settings."
         : status === 404
           ? "Configured model or endpoint was not found. Check Settings."
           : status === 429
             ? "Provider rate limit reached. Try again shortly."
-            : "Provider request failed. Check the endpoint, model and connection.",
+            : "Provider request failed. Check the endpoint, model and connection.") +
+        (detail ? failureSuffix(status, detail) : ""),
     );
     this.retryable = retryable(status);
   }
@@ -329,15 +398,34 @@ export class Clients implements Transport {
       // Said in full: "no capacity at this strength" is something the user
       // can act on, and a generic transport error is not.
       if (e instanceof PoolExhausted) throw e;
-      if (e instanceof Anthropic.APIError || e instanceof OpenAI.APIError)
-        throw new ProviderError(e.status ?? 0);
       if (
         e instanceof Error &&
         (e.message.startsWith("Enter ") || e.message.startsWith("Unlock "))
       )
         throw e;
-      throw new ProviderError(0);
+      throw new ProviderError(
+        e instanceof Anthropic.APIError || e instanceof OpenAI.APIError
+          ? (e.status ?? 0)
+          : 0,
+        { ...this.target(r, s), cause: failureCause(e) },
+      );
     }
+  }
+  /** What a call is aimed at, for the failure message. No key, no path. */
+  private target(r: ModelRequest, s: Settings): FailureDetail {
+    if (r.provider === "pool") return { label: PROVIDER_LABEL.pool };
+    if (r.provider === "claude")
+      return {
+        label: PROVIDER_LABEL.claude,
+        model: r.model?.trim() || modelFor("claude", s, r.tier),
+        host: endpointHost(s.anthropicBaseUrl),
+      };
+    const cfg = openAICompatible(r.provider, s);
+    return {
+      label: cfg.label,
+      model: r.model?.trim() || cfg.model,
+      host: endpointHost(cfg.baseURL),
+    };
   }
   /** Anthropic: the built-in reasoning layer. */
   private async anthropic(r: ModelRequest, s: Settings): Promise<ModelReply> {
@@ -566,7 +654,13 @@ export class Clients implements Transport {
           },
           r.session,
         );
-        if (streamed) throw new ProviderError(status);
+        if (streamed)
+          throw new ProviderError(status, {
+            label: c.provider.name,
+            model: c.model.model,
+            host: endpointHost(c.provider.baseUrl),
+            cause: failureCause(e),
+          });
       }
     }
     throw new PoolExhausted(

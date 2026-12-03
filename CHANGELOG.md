@@ -4,6 +4,24 @@ What Asgard changed in itself, and why. Newest first. Written by the improver wh
 
 
 
+
+
+## 2026-12-02 · Unclear/unspecified recurring bug when assistant "appears" - no diagnostic tool available
+
+Added a read-only `diagnostics` tool so Astro can see its own recent failed model calls (time, provider, model, purpose and the already-redacted provider error reason) instead of guessing when asked why Asgard misbehaves. The result also states the boundary plainly: source and log files are not readable from a chat, and unexplained cases go to report_gap for the improver. It reads only the existing call log, takes no arguments, writes nothing new to disk and is never a subagent tool.
+
+Files: docs/design-docs/index.md, docs/design-docs/self-improvement.md, src/main/engine.ts, src/main/store.ts, tests/core.test.ts
+Checks: typecheck: pass; tests: pass
+Why: model reported gap, seen 1 time.
+
+## 2026-12-02 · Cannot inspect Asgard provider endpoint or model configuration from inside the assistant
+
+A failed provider call now reports which provider, model and endpoint host it was aimed at and how it failed (HTTP status, a system error code such as ENOTFOUND, or a timeout) instead of only the generic 'Provider request failed' banner. The detail is built solely from Settings values and status/error codes, so the provider's error body, endpoint path and keys still never reach the renderer. No new assistant tool was added: Astro still cannot inspect its own configuration, but the banner now carries a concrete reason the user can act on or paste into a chat.
+
+Files: docs/design-docs/index.md, docs/design-docs/tiers-and-routing.md, src/main/providers.ts, tests/core.test.ts
+Checks: typecheck: pass; tests: pass
+Why: model reported gap, seen 1 time.
+
 ## 2026-12-02 · Cannot use (no extension) attachments: not text
 
 Attachments whose names carry no usable extension (e.g. "Notes on Materials", "September 24-25_ Textiles") were sent to the plain-text reader and skipped as "not text". Asgard now identifies such binary files by their leading bytes: Word, PowerPoint and Excel packages are read as text by the existing Office reader, PDFs and images become the usual content blocks, all under the existing limits; inside a .zip only the Office case applies. Old-format .doc/.ppt/.xls files are still not read but now say to save as the newer format; I could not confirm which format the nine recorded files actually were.

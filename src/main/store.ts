@@ -740,6 +740,29 @@ export class Store {
       .run({ ...c, id, timestamp: now() });
     return id;
   }
+  /** The newest calls that failed in transport. No prompt is in this table. */
+  failedCalls(limit: number) {
+    return this.db
+      .prepare(
+        "SELECT id,timestamp,provider,model,tier,latency FROM calls WHERE verification='transport error' ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+      )
+      .all(limit) as {
+      id: string;
+      timestamp: string;
+      provider: string;
+      model: string;
+      tier: string;
+      latency: number;
+    }[];
+  }
+  /** Calls made and calls failed since an ISO timestamp. */
+  callCounts(since: string) {
+    return this.db
+      .prepare(
+        "SELECT count(*) calls,coalesce(sum(verification='transport error'),0) failed FROM calls WHERE timestamp>=?",
+      )
+      .get(since) as { calls: number; failed: number };
+  }
   dashboard(): Dashboard {
     const r = this.db
       .prepare(

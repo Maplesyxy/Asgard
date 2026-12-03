@@ -3,7 +3,7 @@ description: Deep/quick/worker, self-triage, latency; one loop and the advisor m
 covers: [src/main/engine.ts, src/main/providers.ts]
 tests: yes
 live: evals 2026-10-30 and 2026-10-31; mesh 2026-10-31
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 ---
 # Tiers and routing
 
@@ -18,6 +18,7 @@ Code: src/main/engine.ts (`route`, `answer`, `orchestrating`), src/main/provider
 - A refusal is final. Test: "a refusal is final whatever its category: no retry on another tier".
 - Each tier is priced from its own table. Test: "each tier is priced from its own table".
 - A stored model or price the user chose is never migrated. Test: "the Opus orchestrator default moves to Fable, worker and chosen models stay".
+- A failed provider call says which provider, model and endpoint host it was aimed at and how it failed (HTTP status, a system error code or a timeout), and never the provider's error body, the endpoint's path or a key. Tests: "a failed provider call names the provider, model, endpoint host and status, never the error body", "an unreachable endpoint is reported by its system error code, not as a bare failure".
 - Do not bring back one loop or the advisor mesh without a measurement that says to. (no test)
 
 ## How it works
@@ -33,6 +34,12 @@ Fable 5.1 and Opus 5 can decline a request (`stop_reason: "refusal"`). The Anthr
 `Engine.route` is synchronous: an ordinary turn goes straight to `quick`, and `deepResearch` or `highStakes` goes to `deep`. The complexity classifier is the quick tier itself: a quick-tier Claude turn is offered the `escalate` tool and told (`QUICK_NOTE`) to decide once, at the start, whether the task needs the stronger model; the engine intercepts that call before any tool runs and re-runs the turn on the orchestrator (`deep`) from the same context, with the quick call's cost folded in. A separate classifier call would cost a call on every turn to make the same judgement with less context.
 
 A failed deterministic check escalates to `deep` regardless of where the answer came from. ChatGPT, Gemini and DeepSeek are reachable only when the user picks them in the composer; a chat the user locked ignores that choice and stays on Claude. A private node in context no longer overrides the choice -- it is withheld from whoever serves the turn instead.
+
+### When a call fails
+
+`Clients.complete` turns every transport failure into a `ProviderError` whose message is a fixed sentence chosen by status, followed by what the call was aimed at and how it failed: `Provider request failed. Check the endpoint, model and connection. DeepSeek model deepseek-chat at api.deepseek.com: HTTP 500.` With no response at all the ending is `no response (ENOTFOUND)`, `timed out with no response` or `no response`. That line is the whole diagnosis the app offers: Astro has no tool that reads Settings, the source or endpoint health, and is not being given one, so the banner has to carry enough for the user to act on or paste into a chat.
+
+The detail (`FailureDetail`) is built only from what the app already holds: the provider label, the model id and the host of the endpoint from Settings (`endpointHost` drops path, query and userinfo), the HTTP status, and a system error code found on the error's cause chain (`failureCause`, which accepts only an upper-case identifier and never reads a message). The provider's error body is still never read, so nothing the provider echoes back can reach the renderer. A free-pool failure after text has streamed names the pooled model and its host; pool exhaustion keeps its own message.
 
 ### The loop
 
