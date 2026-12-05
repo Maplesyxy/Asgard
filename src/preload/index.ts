@@ -28,6 +28,7 @@ const api: API = {
   relaunch: () => call("relaunch"),
   reloadSkills: () => call("reloadSkills"),
   dashboard: () => call("dashboard"),
+  testNotify: () => call("testNotify"),
   testProvider: (provider) => call("testProvider", provider),
   // Electron 32 removed File.path; webUtils is the only way a sandboxed
   // renderer can learn a dropped file's location, and it stays in preload.

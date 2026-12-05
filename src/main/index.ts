@@ -34,6 +34,7 @@ import { Engine } from "./engine";
 import { guarded } from "./ipc";
 import { Improver, defaultRebuild } from "./improve";
 import { headlessServer } from "./headless";
+import { Notifier, approvalLine } from "./notify";
 import { importSkills } from "./skills";
 // A log line must never be able to take the app down. When Asgard is started
 // by another program (headless, or a check script) its output is a pipe, and
@@ -206,9 +207,37 @@ app.whenReady().then(() => {
   // wants in full, and defaults to refusing: the dialog is reached when a
   // page the agent just read could be the thing asking. Shared by the engine
   // and the improver so there is exactly one of these in the app.
+  // Notifications: a line on this machine and, where the user set a topic,
+  // on their other devices. With no window there is no desktop to show one
+  // on and nobody the engine should be reaching, so headless sends nothing.
+  const notifier = new Notifier(() => settings.get(), {
+    desktop: headless
+      ? undefined
+      : (n) => {
+          const note = new Notification({ title: n.title, body: n.body });
+          note.on("click", () => {
+            win?.show();
+            win?.focus();
+          });
+          note.show();
+        },
+    post: async (url, init) => {
+      const r = await fetch(url, init);
+      return { ok: r.ok, status: r.status };
+    },
+    away: () => !win || win.isDestroyed() || !win.isFocused(),
+  });
   const askUser = async (request: ConsentRequest): Promise<Consent> => {
     {
       if (!win) return false;
+      // Said before the window is brought forward, while "away" is still
+      // true: a prompt nobody sees holds the whole turn. Its kind is sent,
+      // never the command or the path it is about.
+      void notifier.send({
+        kind: "approval",
+        title: "Asgard is waiting for you",
+        body: approvalLine(request.kind),
+      });
       win.show();
       const proceed =
         request.kind === "trust-folder"
@@ -344,6 +373,7 @@ app.whenReady().then(() => {
     },
   });
   const improving = improver;
+  if (!headless) engine.onNotify = (e) => void notifier.send(e);
   engine.onGap = (gap, fresh) => {
     if (fresh) improving.schedule(gap.id);
   };
@@ -663,6 +693,13 @@ app.whenReady().then(() => {
     },
   );
   handler("dashboard", z.undefined(), () => store.dashboard());
+  handler("testNotify", z.undefined(), () =>
+    notifier.send({
+      kind: "test",
+      title: "Asgard",
+      body: "Notifications are working.",
+    }),
+  );
   handler("testProvider", z.enum(PROVIDERS as [string, ...string[]]), (p) =>
     engine.testProvider(p),
   );

@@ -28,6 +28,7 @@ import { Attachments, StoredAttachment, slug } from "./attachments";
 import type { Gap, GapKind } from "../shared/types";
 import { Executor, NO_PERSIST, RunResult, SECRETS } from "./executor";
 import { Checkpoints } from "./checkpoint";
+import type { NotifyEvent } from "./notify";
 import {
   Attempt,
   GateRun,
@@ -858,6 +859,27 @@ export const CHEAT_SCHEMA = {
  * the JSON.
  */
 export const REVIEW_TOKENS = 8000;
+/**
+ * Offered only where something is listening (the app with a window): a tool
+ * that can never deliver is worse than no tool.
+ */
+export const NOTIFY: ToolDefinition = {
+  name: "notify",
+  description:
+    'Send the user one short notification, on this computer and on their phone if they have set that up. Use it only when they asked to be told about something ("ping me when it is done", "let me know if the score passes 0.9"), at the moment it happens. It is a line of text, at most 200 characters: say what happened, not how. It is not a way to reach anyone else, to schedule anything, or to control the computer. At most three a turn. A finished reply, a prompt waiting for an answer and a new best score already notify by themselves when the user is away, so do not repeat those.',
+  input_schema: {
+    type: "object",
+    properties: {
+      message: {
+        type: "string",
+        description: "What happened, in one line.",
+      },
+    },
+    required: ["message"],
+    additionalProperties: false,
+  },
+};
+export const NOTIFY_PER_TURN = 3;
 export const STEP_BACK = "Proceed on that basis. Tools are available again.";
 /** What a scoring tool needs from the turn it runs in. */
 interface ClimbTurn {
@@ -2078,6 +2100,21 @@ export class Engine {
    */
   onGap?: (gap: Gap, fresh: boolean) => void;
   /**
+   * Somewhere to send a notification. Main sets it when there is a window;
+   * unset (headless, tests) nothing is sent and the `notify` tool is absent.
+   * The engine says what happened; where it goes is the user's setting.
+   */
+  onNotify?: (event: NotifyEvent) => void;
+  /** One line of a reply, for a notification. */
+  private static firstLine(text: string) {
+    return (
+      text
+        .split("\n")
+        .map((l) => l.replace(/^[#>*\-\s]+/, "").trim())
+        .find((l) => l.length > 2) ?? ""
+    );
+  }
+  /**
    * The orchestrator's thinking so far on the current turn, per session.
    * Handed to delegated and consulted models so they answer the reasoning,
    * not just the question; never persisted (see AGENTS.md on thinking).
@@ -2540,6 +2577,8 @@ export class Engine {
     let lastTree: string | undefined;
     // One failure surviving three different states of the work is a wrong
     // idea being patched; the next call is then reasoning only.
+    // Notifications the model has sent this turn, against NOTIFY_PER_TURN.
+    let notified = 0;
     const stuckSeen = new Map<string, Set<string>>();
     let stuckOn = "",
       reflecting = false;
@@ -2642,6 +2681,7 @@ export class Engine {
               ? [SCRIPT]
               : []),
             ...(canClimb ? [OBJECTIVE, ATTEMPT, EVAL_AUDIT] : []),
+            ...(this.onNotify ? [NOTIFY] : []),
             // Offered whenever the session allows them, so the tool list --
             // part of the cached prefix -- does not change from turn to turn.
             // A turn that is handling private memory asks the user at
@@ -2923,6 +2963,34 @@ export class Engine {
             return {
               id: tc.id,
               content: JSON.stringify(this.diagnostics()),
+              error: false,
+            };
+          }
+          if (tc.name === NOTIFY.name) {
+            if (!this.onNotify)
+              throw new Error("Notifications are not available here.");
+            const a = z
+              .object({ message: z.string().trim().min(1).max(400) })
+              .strict()
+              .parse(tc.input);
+            if (notified >= NOTIFY_PER_TURN)
+              throw new Error(
+                `That is ${NOTIFY_PER_TURN} notifications this turn, which is the limit. Put the rest in the reply.`,
+              );
+            notified++;
+            this.onNotify({
+              kind: "asked",
+              title: s.title || "Asgard",
+              body: a.message,
+              private: s.private || this.handlingPrivate(s),
+              session: s.id,
+            });
+            return {
+              id: tc.id,
+              content: JSON.stringify({
+                queued: true,
+                note: "Handed to the channels the user has switched on. Delivery is not confirmed, so do not tell them it arrived.",
+              }),
               error: false,
             };
           }
@@ -5344,6 +5412,16 @@ export class Engine {
       transcript,
     });
     const b = best();
+    if (status === "improved" && closed.n > 0)
+      this.onNotify?.({
+        kind: "best",
+        title: s.title || "Asgard",
+        body:
+          `New best: ${closed.score} on attempt #${closed.n}` +
+          (before?.score != null ? `, up from ${before.score}` : ""),
+        private: s.private || this.handlingPrivate(s),
+        session: s.id,
+      });
     return {
       attempt: closed.n,
       status,
@@ -6421,7 +6499,19 @@ export class Engine {
       await this.withinDailyBudget();
       try {
         const first = await this.run(req, emit);
-        return req.autoLoop ? await this.loop(req, first, emit) : first;
+        const done = req.autoLoop ? await this.loop(req, first, emit) : first;
+        // Once per request, when the whole of it is finished: an auto-loop
+        // that notified on every pass would be muted by the second.
+        const reply = done.messages.at(-1);
+        if (reply?.role === "assistant")
+          this.onNotify?.({
+            kind: "done",
+            title: done.title || "Asgard",
+            body: Engine.firstLine(reply.content) || "The reply is ready.",
+            private: done.private || !!reply.sealed,
+            session: done.id,
+          });
+        return done;
       } finally {
         this.controller = null;
         emit?.({ sessionId: req.sessionId, type: "done" });

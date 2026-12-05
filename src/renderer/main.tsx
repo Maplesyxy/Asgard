@@ -3430,6 +3430,114 @@ function SettingsView({
             </div>
           </section>
         )}
+        {tab === "appearance" && (
+          <section className="card">
+            <h3>Notifications</h3>
+            <p className="muted">
+              A line on this Mac, and on your phone if you set that up below.
+            </p>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.notifyDesktop}
+                onChange={(e) =>
+                  setValues({ ...values, notifyDesktop: e.target.checked })
+                }
+              />{" "}
+              Show notifications on this Mac
+            </label>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={values.notifyPhone}
+                onChange={(e) =>
+                  setValues({ ...values, notifyPhone: e.target.checked })
+                }
+              />{" "}
+              Also send them to my phone and other devices
+            </label>
+            <p className="muted small">
+              This uses ntfy. Install the ntfy app (iPhone, Android or its web
+              page) and subscribe to the topic below. The line then leaves this
+              machine: it goes to the server named here and to whoever knows the
+              topic, so the topic is a long random one, not a name. A chat that
+              used private memory sends a fixed line instead of its own text,
+              and a prompt is announced by its kind, never by the command in it.
+            </p>
+            <div className="form-grid">
+              <label>
+                Topic
+                <input
+                  value={values.notifyTopic}
+                  spellCheck={false}
+                  placeholder="Press Generate"
+                  onChange={(e) =>
+                    setValues({ ...values, notifyTopic: e.target.value.trim() })
+                  }
+                />
+              </label>
+              <label>
+                Server
+                <input
+                  value={values.notifyServer}
+                  spellCheck={false}
+                  onChange={(e) =>
+                    setValues({
+                      ...values,
+                      notifyServer: e.target.value.trim(),
+                    })
+                  }
+                />
+              </label>
+            </div>
+            <button
+              onClick={() =>
+                setValues({
+                  ...values,
+                  notifyTopic:
+                    "asgard-" +
+                    Array.from(
+                      crypto.getRandomValues(new Uint8Array(24)),
+                      (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36],
+                    ).join(""),
+                })
+              }
+            >
+              Generate a topic
+            </button>
+            <p className="muted">Notify me when, and only if I am away:</p>
+            {(
+              [
+                ["notifyDone", "A reply is finished"],
+                ["notifyApproval", "A prompt is waiting for my answer"],
+                ["notifyBest", "A scored attempt sets a new best"],
+                ["notifyAway", "Only when the window is not in front"],
+              ] as const
+            ).map(([key, label]) => (
+              <label className="checkbox" key={key}>
+                <input
+                  type="checkbox"
+                  checked={values[key]}
+                  onChange={(e) =>
+                    setValues({ ...values, [key]: e.target.checked })
+                  }
+                />{" "}
+                {label}
+              </label>
+            ))}
+            <button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const r = await api.testNotify();
+                  notify(`This Mac: ${r.desktop}. Phone: ${r.phone}.`);
+                })
+              }
+            >
+              Send a test with the saved settings
+            </button>
+          </section>
+        )}
         {tab === "terminal" && (
           <section className="card">
             <h3>Terminal & web</h3>

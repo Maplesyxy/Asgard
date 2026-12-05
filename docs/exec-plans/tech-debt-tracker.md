@@ -45,6 +45,7 @@ The rows are data in [tech-debt.json](tech-debt.json); the two tables below are 
 | 37 | 2026-12-02 | Scored work | Nothing asks for a spread: the quick tier kept a gain that was inside a 300-game scorer's noise (0.5633 shown, 0.5056 over 40,000 unseen games) | Let an objective declare repeats, score an attempt several times, and call it improved only when the gain clears the spread |
 | 38 | 2026-12-02 | Measuring | A timed scorer is sensitive to machine load: a 20-second limit saw a 24-second outlier while the harness's held-out run was going | Count CPU time in the child, or run the held-out measure only when the objective's run has finished |
 | 39 | 2026-12-02 | Measuring | The climb suite ran once per configuration, so the difference between tiers on one task is an anecdote | Three runs per configuration and the spread reported, as the first suites do |
+| 40 | 2026-12-05 | Notifications | Notifications have never been delivered for real, and Asgard cannot notify when it is not running: a reminder for a time when the app is closed is not possible | One test from Settings with the ntfy app subscribed, and one finished turn with the window in the background; a login item or a scheduled wake is a separate decision |
 <!-- generated:end open -->
 
 ## Closed

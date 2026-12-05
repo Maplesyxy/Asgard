@@ -19,6 +19,7 @@ Code: src/main/engine.ts (`approve`, `withinBudget`), src/main/index.ts (`askUse
 - The daily ceiling is summed from the call log, so it survives restarts. Test: "the daily ceiling is checked before the turn starts, from the call log".
 - Zero on a ceiling is a choice to stop asking. Test: "no ceiling means no prompt".
 - An unpriced provider is reported as unmetered, never shown as free. (no test)
+- A notification to the user's phone is a standing choice made in Settings, not a question each time: see [notifications](notifications.md) for what may be in one. Test: "out of the box a notification is shown on this machine and nothing leaves it".
 
 ## How it works
 

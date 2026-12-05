@@ -237,6 +237,13 @@
       "domain": "Measuring",
       "debt": "The climb suite ran once per configuration, so the difference between tiers on one task is an anecdote",
       "settle": "Three runs per configuration and the spread reported, as the first suites do"
+    },
+    {
+      "n": 40,
+      "since": "2026-12-05",
+      "domain": "Notifications",
+      "debt": "Notifications have never been delivered for real, and Asgard cannot notify when it is not running: a reminder for a time when the app is closed is not possible",
+      "settle": "One test from Settings with the ntfy app subscribed, and one finished turn with the window in the background; a login item or a scheduled wake is a separate decision"
     }
   ],
   "closed": [

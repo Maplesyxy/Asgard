@@ -668,6 +668,26 @@ try {
       return `${light.ground} -> ${dark.ground}`;
     },
   );
+  await check(
+    "the Notifications card generates a long random topic and leaves the phone off",
+    async () => {
+      const card = page.locator(".page .card", {
+        has: page.locator("h3", { hasText: "Notifications" }),
+      });
+      await card.waitFor({ timeout: 4000 });
+      const phone = card.getByLabel(
+        "Also send them to my phone and other devices",
+      );
+      must(!(await phone.isChecked()), "the phone channel is on by default");
+      const topic = card.getByLabel("Topic");
+      must((await topic.inputValue()) === "", "a topic is already set");
+      await card.getByRole("button", { name: "Generate a topic" }).click();
+      const made = await topic.inputValue();
+      must(/^asgard-[a-z0-9]{24}$/.test(made), `generated topic: ${made}`);
+      await shot(page, "11-notifications");
+      return made.slice(0, 10) + "…";
+    },
+  );
   await check("the page raised no errors of its own", async () =>
     must(errors.length === 0, errors.slice(0, 3).join(" | ")),
   );

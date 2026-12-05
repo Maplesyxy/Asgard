@@ -357,6 +357,23 @@ export const SettingsSchema = z
      */
     docGardenDays: z.number().int().min(0).max(90),
     /**
+     * Notifications. `notifyDesktop` shows a line on this machine.
+     * `notifyPhone` also publishes it to an ntfy topic, which is how it
+     * reaches a phone or another computer: that is text leaving the machine,
+     * so it is off until the user sets a topic and switches it on. The topic
+     * is the only thing protecting what is sent to it.
+     */
+    notifyDesktop: z.boolean(),
+    notifyPhone: z.boolean(),
+    notifyServer: z.string().max(200),
+    notifyTopic: z.string().max(80),
+    /** Which events notify: a finished reply, a prompt waiting, a new best score. */
+    notifyDone: z.boolean(),
+    notifyApproval: z.boolean(),
+    notifyBest: z.boolean(),
+    /** Only when the window is not in front. */
+    notifyAway: z.boolean(),
+    /**
      * Also push a doc-gardening change to the GitHub remote as a branch and
      * open a pull request for it. Asked for each time, and only the docs
      * change is pushed: never the checkout's own unpushed commits.
@@ -456,6 +473,14 @@ export const DEFAULT_SETTINGS: Settings = {
   repoPath: "",
   improveRunsPerDay: 3,
   docGardenDays: 7,
+  notifyDesktop: true,
+  notifyPhone: false,
+  notifyServer: "https://ntfy.sh",
+  notifyTopic: "",
+  notifyDone: true,
+  notifyApproval: true,
+  notifyBest: true,
+  notifyAway: true,
   docGardenPr: false,
   compactWriter: "rules",
   poolFloor: { deep: 82, quick: 76, worker: 62 },
@@ -995,6 +1020,8 @@ export interface API {
   /** Re-import skill files from the data directory; returns paths written. */
   reloadSkills(): Promise<string[]>;
   dashboard(): Promise<Dashboard>;
+  /** Send one notification with the saved settings; says what each channel did. */
+  testNotify(): Promise<{ desktop: string; phone: string }>;
   testProvider(
     provider: Provider,
   ): Promise<{ text: string; cachedTokens: number }>;

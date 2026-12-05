@@ -22,6 +22,7 @@ main/engine.ts ── a turn: routing, context, tool loop, checks, compaction
    ├─ web.ts ─ search.ts, browserbase.ts   page fetch, search, rendered fetch
    ├─ attachments.ts, skills.ts     user-dropped files; skill nodes
    ├─ checkpoint.ts                 snapshots of the working folder in a shadow git directory
+   ├─ notify.ts                     notifications: this machine, and an ntfy topic
    └─ context.ts, attempts.ts       context and scored work with no model (pure functions)
 main/improve.ts ── self-improvement, beside the engine, never an agent tool
 main/headless.ts ── loopback HTTP over the same engine
@@ -34,7 +35,7 @@ Dependencies point one way. These are the imports as they stand (2026-12-01); a 
 | Module | May import | Is imported by |
 | --- | --- | --- |
 | `src/shared/types.ts` | `zod` only | everything, both processes |
-| `store.ts`, `executor.ts`, `web.ts`, `pool.ts`, `context.ts`, `checkpoint.ts` | nothing in `src/main` | the layers above |
+| `store.ts`, `executor.ts`, `web.ts`, `pool.ts`, `context.ts`, `checkpoint.ts`, `notify.ts` | nothing in `src/main` | the layers above |
 | `attempts.ts` | `condense` | engine |
 | `settings.ts`, `skills.ts` | `store` | engine, index, providers, improve |
 | `search.ts`, `browserbase.ts` | `web` | engine |
@@ -67,6 +68,7 @@ Each row is a product domain: where its code is, and the design doc that explain
 | Tiers and routing | `engine.ts`, `providers.ts` | [tiers-and-routing](docs/design-docs/tiers-and-routing.md) |
 | The free pool | `pool.ts`, `providers.ts` | [free-pool](docs/design-docs/free-pool.md) |
 | Reasoning loop and checks | `engine.ts`, `context.ts` | [reasoning-loop](docs/design-docs/reasoning-loop.md) |
+| Notifications | `notify.ts`, `engine.ts`, `index.ts` | [notifications](docs/design-docs/notifications.md) |
 | Scored work (objectives, attempts, checkpoints) | `attempts.ts`, `checkpoint.ts`, `engine.ts`, `store.ts` | [scored-work](docs/design-docs/scored-work.md) |
 | Subagents and research | `engine.ts` | [subagents-and-research](docs/design-docs/subagents-and-research.md) |
 | Context, caching, compaction | `engine.ts`, `context.ts` | [context-and-caching](docs/design-docs/context-and-caching.md) |
@@ -87,6 +89,7 @@ How each domain is doing is graded in [docs/QUALITY_SCORE.md](docs/QUALITY_SCORE
 - `src/main/context.ts`: context work that needs no model. `mustMatch` (literals of the user's request), `digest` (the extractive brief), `readOnlyCheck` (which reviewer-proposed commands may run) and `strain` (how hard a turn pressed on its window).
 - `src/main/attempts.ts`: scored work that needs no model. `parseScore` (a score off a command's output), `failureSignature`, `renderLedger` (what a prompt is shown of the attempts) and `doneGate` (a claim of success held to what ran).
 - `src/main/checkpoint.ts`: snapshots and restores of the working folder as git trees in a shadow directory under the data folder. Fixed arguments, never a model's text.
+- `src/main/notify.ts`: what is sent as a notification and where. The desktop and the network call are handed in, so it is tested without either.
 - `src/main/headless.ts`: the loopback HTTP port for running the engine with no window.
 - `src/main/attachments.ts`: the only filesystem reader. Reads paths the user dropped or chose in the OS picker, walks folders, expands zips with a synchronous reader under hard size caps, reduces Word, PowerPoint and Excel documents (.docx, .pptx, .xlsx) to text, identifies a file with no usable extension by its leading bytes, and keeps extracted text and image/PDF bytes in main. Archives stay text-only: an Office document inside one is read, an image or PDF is not.
 - `src/main/skills.ts`: skill front matter, import from the skills folder, the prompt index.
