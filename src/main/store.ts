@@ -40,6 +40,7 @@ export class Store {
   CREATE TRIGGER IF NOT EXISTS nodes_ad AFTER DELETE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts,rowid,title,summary,content) VALUES('delete',old.rowid,old.title,old.summary,old.content); END;
   CREATE TRIGGER IF NOT EXISTS nodes_au AFTER UPDATE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts,rowid,title,summary,content) VALUES('delete',old.rowid,old.title,old.summary,old.content); INSERT INTO nodes_fts(rowid,title,summary,content) VALUES(new.rowid,new.title,new.summary,new.content); END;
   CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,date TEXT NOT NULL,title TEXT NOT NULL,project TEXT NOT NULL,private INTEGER DEFAULT 0,ended INTEGER DEFAULT 0,compacted INTEGER DEFAULT 0,context TEXT DEFAULT '[]');
+  CREATE TABLE IF NOT EXISTS pins(id TEXT PRIMARY KEY,at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,action TEXT NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY,timestamp TEXT NOT NULL,session TEXT NOT NULL,model TEXT NOT NULL,provider TEXT NOT NULL,tier TEXT NOT NULL,reason TEXT NOT NULL,input_tokens INTEGER,cached_tokens INTEGER,cache_write_tokens INTEGER,output_tokens INTEGER,cost REAL,latency REAL,verification TEXT,escalated INTEGER);
@@ -367,7 +368,9 @@ export class Store {
   sessions() {
     return (
       this.db
-        .prepare("SELECT id FROM sessions ORDER BY rowid DESC LIMIT 50")
+        .prepare(
+          "SELECT id FROM sessions WHERE rowid IN (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT 50) OR id IN (SELECT id FROM pins) ORDER BY rowid DESC",
+        )
         .all() as { id: string }[]
     ).map((r) => this.session(r.id));
   }
@@ -435,6 +438,45 @@ export class Store {
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
       this.db.prepare("DELETE FROM objectives WHERE session=?").run(id);
       this.db.prepare("DELETE FROM attempts WHERE session=?").run(id);
+      this.db.prepare("DELETE FROM pins WHERE id=?").run(id);
+    })();
+  }
+  /** What the user pinned to the top of the side bar: chat ids and project paths, oldest pin first. */
+  pins() {
+    return (
+      this.db.prepare("SELECT id FROM pins ORDER BY at, rowid").all() as {
+        id: string;
+      }[]
+    ).map((r) => r.id);
+  }
+  /** Pin or unpin a chat (by id) or a project (by path). Anything else is refused. */
+  setPinned(id: string, value: boolean) {
+    if (!value) {
+      this.db.prepare("DELETE FROM pins WHERE id=?").run(id);
+      return;
+    }
+    const known = /^\/projects\/[^/]+$/.test(id)
+      ? !!this.get(id)
+      : !!this.db.prepare("SELECT 1 FROM sessions WHERE id=?").get(id);
+    if (!known) throw new Error("Only a chat or a project can be pinned.");
+    this.db
+      .prepare("INSERT OR IGNORE INTO pins(id,at) VALUES(?,?)")
+      .run(id, now());
+  }
+  /**
+   * Remove a project folder from the side bar. Its chats are kept and become
+   * plain chats; its plan, decisions and notes move to /archive rather than
+   * being deleted, so removing a folder never destroys what was written in it.
+   */
+  deleteProject(path: string) {
+    if (!/^\/projects\/[^/]+$/.test(path) || !this.get(path))
+      throw new Error("That is not a project.");
+    return this.db.transaction(() => {
+      this.db
+        .prepare("UPDATE sessions SET project='' WHERE project=?")
+        .run(path);
+      this.db.prepare("DELETE FROM pins WHERE id=?").run(path);
+      return this.archive(path);
     })();
   }
   saveSession(s: Session) {

@@ -653,6 +653,64 @@ try {
     },
   );
   await check(
+    "a project is made from the side bar, filters the chats when clicked, can be pinned, and is removed without losing its chat",
+    async () => {
+      const list = (label) => page.locator(`.side-list[aria-label="${label}"]`);
+      await page.locator('button[aria-label="New project"]').click();
+      const field = page.locator(
+        '.side-list input[placeholder="Project name"]',
+      );
+      await field.fill("Orbit Lab");
+      await field.press("Enter");
+      const row = page.locator(".chat-row", { hasText: "Orbit Lab" });
+      await row.waitFor({ timeout: 4000 });
+      // Making it opens it: the chat list is now that project's, and empty.
+      const other = page.locator(".chat-row", { hasText: "UI test chat" });
+      await other.waitFor({ state: "detached", timeout: 3000 });
+      // A new chat made while the project is open belongs to it.
+      await page.locator("button.new-chat").click();
+      await page
+        .locator(".chat-row", { hasText: /New (session|chat)/ })
+        .first()
+        .waitFor({ timeout: 4000 });
+      // Clicking the project again shows every chat; clicking once more filters.
+      await row.locator(".chat-link").click();
+      await other.waitFor({ timeout: 3000 });
+      await row.locator(".chat-link").click();
+      await other.waitFor({ state: "detached", timeout: 3000 });
+      await shot(page, "7d-project-open");
+      await page.locator('button[aria-label="Show all chats"]').click();
+      await other.waitFor({ timeout: 3000 });
+      // Pinned: it moves to the Pinned section and out of Projects.
+      await row.hover();
+      await row.locator('button[aria-label="Pin project"]').click();
+      await list("Pinned")
+        .locator(".chat-row", { hasText: "Orbit Lab" })
+        .waitFor({ timeout: 3000 });
+      must(
+        (await list("Projects")
+          .locator(".chat-row", { hasText: "Orbit Lab" })
+          .count()) === 0,
+        "a pinned project is listed twice",
+      );
+      await shot(page, "7e-project-pinned");
+      // Removed: the folder goes, the chat made in it stays.
+      const before = await page.locator(".chats .chat-row").count();
+      page.once("dialog", (d) => void d.accept());
+      await row.hover();
+      await row.locator('button[aria-label="Remove project"]').click();
+      await row.waitFor({ state: "detached", timeout: 4000 });
+      must(
+        (await page.locator(".chats .chat-row").count()) === before - 1,
+        "removing the project removed a chat as well",
+      );
+      must(
+        (await page.locator(".project-filter").count()) === 0,
+        "the old filter chips are back",
+      );
+    },
+  );
+  await check(
     "the memory browser opens on the tree and closes again",
     async () => {
       await page.locator(".rail-foot button", { hasText: "Memory" }).click();

@@ -13,6 +13,9 @@ const api: API = {
   saveSettings: (values, keys) => call("saveSettings", { values, keys }),
   newSession: (project, isPrivate) =>
     call("newSession", { project, isPrivate }),
+  newProject: (name) => call("newProject", name),
+  deleteProject: (path) => call("deleteProject", path),
+  setPinned: (id, value) => call("setPinned", { id, value }),
   openSkillGraph: () => call("openSkillGraph"),
   setPrivate: (id, value) => call("setPrivate", { id, value }),
   send: (r) => call("send", r),

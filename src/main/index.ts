@@ -482,6 +482,7 @@ app.whenReady().then(() => {
     sessions: store.sessions(),
     proposals: store.proposals(),
     gaps: store.gaps(),
+    pins: store.pins(),
   }));
   handler("read", Path, (p) => store.read(p));
   handler("search", z.string().max(2000), (q) => store.search(q, "/", 60));
@@ -628,6 +629,22 @@ app.whenReady().then(() => {
   // Deliberately outside `idle()`: stopping is only useful while busy.
   handler("cancel", z.string().uuid().optional(), (id) => engine.cancel(id));
   handler("endSession", z.string().uuid(), (id) => engine.end(id));
+  handler("newProject", z.string().trim().min(1).max(100), (name) => {
+    const path = store.project(name);
+    if (!path) throw new Error("That is not a project name.");
+    return path;
+  });
+  // Moves the project's notes to the archive, so it waits for running turns
+  // like any other memory edit.
+  handler("deleteProject", Path, (path) => {
+    idle();
+    store.deleteProject(path);
+  });
+  handler(
+    "setPinned",
+    z.object({ id: z.string().min(1).max(200), value: z.boolean() }).strict(),
+    (v) => store.setPinned(v.id, v.value),
+  );
   handler("deleteSession", z.string().uuid(), (id) => {
     idle();
     store.deleteSession(id);

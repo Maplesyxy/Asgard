@@ -1181,6 +1181,7 @@ function App() {
       sessions: [],
       proposals: [],
       gaps: [],
+      pins: [],
     }),
     [screen, setScreen] = useState<"chat" | "dashboard" | "settings">("chat"),
     [active, setActive] = useState(""),
@@ -1201,6 +1202,16 @@ function App() {
     }),
     [projectFilter, setProjectFilter] = useState(""),
     [namingProject, setNamingProject] = useState(false),
+    // The side bar's own "new project" field, and which sections are folded.
+    [addingProject, setAddingProject] = useState(false),
+    [newProjectName, setNewProjectName] = useState(""),
+    [folded, setFolded] = useState<Record<string, boolean>>(() => {
+      try {
+        return JSON.parse(localStorage.getItem("asgard.sideFolded") ?? "{}");
+      } catch {
+        return {};
+      }
+    }),
     [projectName, setProjectName] = useState(""),
     [text, setText] = useState(""),
     [route, setRoute] = useState<Route>("auto"),
@@ -1662,15 +1673,65 @@ function App() {
    */
   async function newSession() {
     await run(async () => {
+      // With a project open in the side bar, a new chat belongs to it.
+      const target = projectFilter || project;
       const empty = state.sessions.find(
-        (s) => !s.ended && !s.messages.length && s.project === project,
+        (s) => !s.ended && !s.messages.length && s.project === target,
       );
-      const s = empty ?? (await api.newSession(project, false));
+      const s = empty ?? (await api.newSession(target, false));
       setProject(s.project);
       await refresh();
       openChat(s.id);
       setScreen("chat");
       composer.current?.focus();
+    });
+  }
+  function fold(section: string) {
+    setFolded((prev) => {
+      const next = { ...prev, [section]: !prev[section] };
+      try {
+        localStorage.setItem("asgard.sideFolded", JSON.stringify(next));
+      } catch {
+        // Folding is a convenience; the section still folds for this run.
+      }
+      return next;
+    });
+  }
+  /** The side bar's "New project": make the folder and open it, empty. */
+  async function createProject() {
+    const name = newProjectName.trim();
+    if (!name) return;
+    await run(async () => {
+      const path = await api.newProject(name);
+      setAddingProject(false);
+      setNewProjectName("");
+      await refresh();
+      setProjectFilter(path);
+    });
+  }
+  async function removeProject(path: string, title: string) {
+    await run(async () => {
+      const held = state.sessions.filter((s) => s.project === path).length;
+      if (
+        !window.confirm(
+          `Remove the project “${title}”? ` +
+            (held
+              ? `Its ${held} chat${held === 1 ? " stays" : "s stay"} in your chat list, outside any project. `
+              : "") +
+            "Its plan and notes move to the archive in Memory.",
+        )
+      )
+        return;
+      await api.deleteProject(path);
+      if (projectFilter === path) setProjectFilter("");
+      if (project === path) setProject("");
+      await refresh();
+    });
+  }
+  async function togglePin(id: string) {
+    await run(async () => {
+      await api.setPinned(id, !state.pins.includes(id));
+      await refresh();
     });
   }
   /**
@@ -1821,11 +1882,16 @@ function App() {
       if (messages[i].role === "user") return messages[i].content;
     return "";
   }
-  /** Every project, as [path, title]: the project folders plus any a chat names. */
+  /**
+   * Every project, as [path, title]: the project folders plus any a chat
+   * names. `/projects/general` is where a chat with no project keeps its
+   * notes; it is the app's, not a folder the user made, so it is not listed.
+   */
   const projects = useMemo(() => {
     const titles = new Map<string, string>();
     for (const n of state.nodes)
-      if (/^\/projects\/[^/]+$/.test(n.path)) titles.set(n.path, n.title);
+      if (/^\/projects\/[^/]+$/.test(n.path) && n.path !== "/projects/general")
+        titles.set(n.path, n.title);
     for (const s of state.sessions)
       if (s.project && !titles.has(s.project))
         titles.set(s.project, initials(s.project));
@@ -1834,6 +1900,7 @@ function App() {
   const chats = useMemo(() => {
     const q = chatQuery.trim().toLowerCase();
     const matching = state.sessions
+      .filter((s) => !state.pins.includes(s.id))
       .filter((s) => !q || s.title.toLowerCase().includes(q))
       .filter((s) => !projectFilter || s.project === projectFilter)
       .map((s) => ({ s, at: lastActive(s) }))
@@ -1846,7 +1913,154 @@ function App() {
       else groups.push({ label, items: [s] });
     }
     return groups;
-  }, [state.sessions, chatQuery, projectFilter]);
+  }, [state.sessions, state.pins, chatQuery, projectFilter]);
+  const pinnedProjects = projects.filter(([path]) => state.pins.includes(path));
+  const pinnedChats = state.pins
+    .map((id) => state.sessions.find((s) => s.id === id))
+    .filter((s): s is Session => !!s);
+  const chatRow = (s: Session) => (
+    <div
+      key={s.id}
+      className={
+        "chat-row " + (active === s.id && screen === "chat" ? "current" : "")
+      }
+    >
+      {renaming === s.id ? (
+        <input
+          autoFocus
+          className="rename"
+          value={renameText}
+          onChange={(e) => setRenameText(e.target.value)}
+          onBlur={() => setRenaming("")}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setRenaming("");
+            if (e.key === "Enter")
+              void run(async () => {
+                await api.renameSession(s.id, renameText);
+                setRenaming("");
+                await refresh();
+              });
+          }}
+        />
+      ) : (
+        <>
+          <button
+            className="chat-link"
+            onClick={() => {
+              openChat(s.id);
+              setScreen("chat");
+            }}
+            onDoubleClick={() => {
+              setRenaming(s.id);
+              setRenameText(s.title);
+            }}
+          >
+            {s.private && <LockKeyhole size={11} />}
+            {runningSessions[s.id] ? (
+              <span
+                className="spinner chat-status"
+                title="Chat is running"
+                aria-label="Chat is running"
+              />
+            ) : (
+              finishedSessions[s.id] && (
+                <span
+                  className="chat-status chat-done"
+                  title="Finished while you were elsewhere"
+                  aria-label="Chat has a new reply"
+                >
+                  <Check size={12} />
+                </span>
+              )
+            )}
+            <span>{s.title}</span>
+          </button>
+          <span className="chat-tools">
+            <button
+              className={state.pins.includes(s.id) ? "on" : ""}
+              aria-label={state.pins.includes(s.id) ? "Unpin chat" : "Pin chat"}
+              title={state.pins.includes(s.id) ? "Unpin" : "Pin"}
+              onClick={() => void togglePin(s.id)}
+            >
+              <Pin size={12} />
+            </button>
+            <button
+              aria-label="Rename chat"
+              title="Rename"
+              onClick={() => {
+                setRenaming(s.id);
+                setRenameText(s.title);
+              }}
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              aria-label="Delete chat"
+              title="Delete chat and its transcript"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  if (
+                    !window.confirm(
+                      `Delete “${s.title}” and its transcript? Memories it saved elsewhere are kept.`,
+                    )
+                  )
+                    return;
+                  await api.deleteSession(s.id);
+                  await refresh();
+                })
+              }
+            >
+              <Trash2 size={12} />
+            </button>
+          </span>
+        </>
+      )}
+    </div>
+  );
+  const projectRow = ([path, title]: [string, string]) => (
+    <div
+      key={path}
+      className={"chat-row " + (projectFilter === path ? "current" : "")}
+    >
+      <button
+        className="chat-link"
+        aria-pressed={projectFilter === path}
+        title="Show this project's chats"
+        onClick={() => setProjectFilter(projectFilter === path ? "" : path)}
+      >
+        <Folder size={13} />
+        {runningProjects.has(path) && (
+          <span
+            className="spinner chat-status"
+            title="A chat in this project is running"
+            aria-label="A chat in this project is running"
+          />
+        )}
+        <span>{title}</span>
+      </button>
+      <span className="chat-tools">
+        <button
+          className={state.pins.includes(path) ? "on" : ""}
+          aria-label={
+            state.pins.includes(path) ? "Unpin project" : "Pin project"
+          }
+          title={state.pins.includes(path) ? "Unpin" : "Pin"}
+          onClick={() => void togglePin(path)}
+        >
+          <Pin size={12} />
+        </button>
+        <button
+          aria-label="Remove project"
+          title="Remove project; its chats are kept"
+          disabled={busy}
+          onClick={() => void removeProject(path, title)}
+        >
+          <Trash2 size={12} />
+        </button>
+      </span>
+    </div>
+  );
   const dropHandlers = {
     onDragOver: (e: React.DragEvent) => {
       if (!e.dataTransfer.types.includes("Files")) return;
@@ -2039,134 +2253,113 @@ function App() {
               onChange={(e) => setChatQuery(e.target.value)}
             />
           </label>
-          {projects.length > 0 && (
-            <div className="project-filter" aria-label="Filter by project">
-              <button
-                className={projectFilter ? "" : "on"}
-                onClick={() => setProjectFilter("")}
-              >
-                All
-              </button>
-              {projects.map(([path, title]) => (
-                <button
-                  key={path}
-                  className={projectFilter === path ? "on" : ""}
-                  onClick={() =>
-                    setProjectFilter(projectFilter === path ? "" : path)
-                  }
-                >
-                  {runningProjects.has(path) && (
-                    <span
-                      className="spinner chat-status"
-                      title="A chat in this project is running"
-                      aria-label="A chat in this project is running"
-                    />
-                  )}
-                  {title}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
         <div className="chats">
+          {(pinnedProjects.length > 0 || pinnedChats.length > 0) && (
+            <>
+              <div className="side-head">
+                <button
+                  className="side-toggle"
+                  aria-expanded={!folded.pinned}
+                  onClick={() => fold("pinned")}
+                >
+                  Pinned
+                  {folded.pinned ? (
+                    <ChevronRight size={12} />
+                  ) : (
+                    <ChevronDown size={12} />
+                  )}
+                </button>
+              </div>
+              {!folded.pinned && (
+                <div className="side-list" aria-label="Pinned">
+                  {pinnedProjects.map(projectRow)}
+                  {pinnedChats.map(chatRow)}
+                </div>
+              )}
+            </>
+          )}
+          <div className="side-head">
+            <button
+              className="side-toggle"
+              aria-expanded={!folded.projects}
+              onClick={() => fold("projects")}
+            >
+              Projects
+              {folded.projects ? (
+                <ChevronRight size={12} />
+              ) : (
+                <ChevronDown size={12} />
+              )}
+            </button>
+            <button
+              className="side-add"
+              aria-label="New project"
+              title="New project"
+              onClick={() => {
+                if (folded.projects) fold("projects");
+                setNewProjectName("");
+                setAddingProject(true);
+              }}
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+          {!folded.projects && (
+            <div className="side-list" aria-label="Projects">
+              {addingProject && (
+                <input
+                  autoFocus
+                  className="rename"
+                  placeholder="Project name"
+                  value={newProjectName}
+                  maxLength={100}
+                  onChange={(e) => setNewProjectName(e.target.value)}
+                  onBlur={() => setAddingProject(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setAddingProject(false);
+                    if (e.key === "Enter") void createProject();
+                  }}
+                />
+              )}
+              {projects
+                .filter(([path]) => !state.pins.includes(path))
+                .map(projectRow)}
+              {!projects.length && !addingProject && (
+                <p className="side-note">
+                  No projects yet. Press + to make one.
+                </p>
+              )}
+            </div>
+          )}
+          {projectFilter && (
+            <div className="side-head filtered">
+              <span>
+                Chats in{" "}
+                {projects.find(([p]) => p === projectFilter)?.[1] ??
+                  initials(projectFilter)}
+              </span>
+              <button
+                className="side-add"
+                aria-label="Show all chats"
+                title="Show all chats"
+                onClick={() => setProjectFilter("")}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
           {chats.map((group) => (
             <React.Fragment key={group.label}>
               <div className="chat-group">{group.label}</div>
-              {group.items.map((s) => (
-                <div
-                  key={s.id}
-                  className={
-                    "chat-row " +
-                    (active === s.id && screen === "chat" ? "current" : "")
-                  }
-                >
-                  {renaming === s.id ? (
-                    <input
-                      autoFocus
-                      className="rename"
-                      value={renameText}
-                      onChange={(e) => setRenameText(e.target.value)}
-                      onBlur={() => setRenaming("")}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setRenaming("");
-                        if (e.key === "Enter")
-                          void run(async () => {
-                            await api.renameSession(s.id, renameText);
-                            setRenaming("");
-                            await refresh();
-                          });
-                      }}
-                    />
-                  ) : (
-                    <>
-                      <button
-                        className="chat-link"
-                        onClick={() => {
-                          openChat(s.id);
-                          setScreen("chat");
-                        }}
-                        onDoubleClick={() => {
-                          setRenaming(s.id);
-                          setRenameText(s.title);
-                        }}
-                      >
-                        {s.private && <LockKeyhole size={11} />}
-                        {runningSessions[s.id] ? (
-                          <span
-                            className="spinner chat-status"
-                            title="Chat is running"
-                            aria-label="Chat is running"
-                          />
-                        ) : (
-                          finishedSessions[s.id] && (
-                            <span
-                              className="chat-status chat-done"
-                              title="Finished while you were elsewhere"
-                              aria-label="Chat has a new reply"
-                            >
-                              <Check size={12} />
-                            </span>
-                          )
-                        )}
-                        <span>{s.title}</span>
-                      </button>
-                      <span className="chat-tools">
-                        <button
-                          aria-label="Rename chat"
-                          title="Rename"
-                          onClick={() => {
-                            setRenaming(s.id);
-                            setRenameText(s.title);
-                          }}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          aria-label="Delete chat"
-                          title="Delete chat and its transcript"
-                          disabled={busy}
-                          onClick={() =>
-                            void run(async () => {
-                              if (
-                                !window.confirm(
-                                  `Delete “${s.title}” and its transcript? Memories it saved elsewhere are kept.`,
-                                )
-                              )
-                                return;
-                              await api.deleteSession(s.id);
-                              await refresh();
-                            })
-                          }
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </span>
-                    </>
-                  )}
-                </div>
-              ))}
+              {group.items.map(chatRow)}
             </React.Fragment>
           ))}
+          {projectFilter && !chats.length && (
+            <p className="side-note">
+              No chats in this project yet. New chat starts one here.
+            </p>
+          )}
           {!state.sessions.length && (
             <p className="rail-empty">Your chats will appear here.</p>
           )}

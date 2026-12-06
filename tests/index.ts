@@ -22,3 +22,4 @@ import "./hillclimb-skill.test";
 import "./wire.test";
 import "./notify.test";
 import "./parallel.test";
+import "./sidebar.test";

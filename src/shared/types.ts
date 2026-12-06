@@ -911,6 +911,8 @@ export interface State {
   sessions: Session[];
   proposals: Proposal[];
   gaps: Gap[];
+  /** Pinned chats (ids) and projects (paths), oldest pin first. */
+  pins: string[];
 }
 /**
  * Something the harness will not do without being told to. Every field is
@@ -991,6 +993,12 @@ export interface API {
     keys: Partial<Record<keyof KeyPresence, string>>,
   ): Promise<void>;
   newSession(project: string, isPrivate: boolean): Promise<Session>;
+  /** Makes a project folder, or finds the one already named that. Returns its path. */
+  newProject(name: string): Promise<string>;
+  /** Removes a project folder: its chats become plain chats, its notes are archived. */
+  deleteProject(path: string): Promise<void>;
+  /** Pins or unpins a chat (id) or a project (path) in the side bar. */
+  setPinned(id: string, value: boolean): Promise<void>;
   /**
    * Opens the local skill graph page in its own sandboxed window. Says why
    * when it cannot (no folder, no page).

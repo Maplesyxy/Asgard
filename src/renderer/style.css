@@ -268,23 +268,37 @@ label input[type="checkbox"] {
   outline: none;
 }
 /* Project chips: a filter on the list, not navigation. */
-.project-filter {
+.side-head {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 4px 4px;
+  font-size: 11.5px;
+  color: var(--rail-muted);
+}
+.side-head.filtered {
+  padding-left: 9px;
+}
+.rail .side-head button {
+  padding: 3px 5px;
   gap: 4px;
-  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--rail-muted);
 }
-.project-filter button {
-  padding: 2px 8px;
-  border-radius: 20px;
-  border: 1px solid var(--line-soft);
-  font-size: 10.5px;
-  color: var(--muted);
+.chat-link svg {
+  flex: 0 0 auto;
 }
-.project-filter button.on {
-  background: var(--accent-soft);
-  border-color: transparent;
-  color: var(--accent-ink);
+.rail .chat-tools button.on {
+  color: var(--accent);
+}
+.side-list .rename {
+  width: 100%;
+  margin: 2px 0;
+}
+.side-note {
+  padding: 6px 9px;
+  font-size: 11.5px;
+  color: var(--rail-muted);
 }
 /* The topbar picker on an empty chat, shaped like the project label it replaces. */
 .title select.project {
@@ -348,11 +362,6 @@ label input[type="checkbox"] {
 .chat-done {
   display: inline-flex;
   color: var(--accent);
-}
-.project-filter .chat-status {
-  display: inline-block;
-  margin-right: 5px;
-  vertical-align: -1px;
 }
 .chat-tools {
   display: flex;
