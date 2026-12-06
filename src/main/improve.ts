@@ -512,11 +512,14 @@ export class Improver {
    * Why a run cannot start right now, or null when it can. One place, so the
    * button, the scheduler and `run` itself give the same answer.
    */
-  blocked(): string | null {
+  blocked(options: { ignoreDailyLimit?: boolean } = {}): string | null {
     const set = this.o.settings.get();
     if (set.selfImprove === "off")
       return "Self-improvement is off in Settings.";
-    if (this.o.store.improveRunsToday() >= set.improveRunsPerDay)
+    if (
+      !options.ignoreDailyLimit &&
+      this.o.store.improveRunsToday() >= set.improveRunsPerDay
+    )
       return `Daily limit of ${set.improveRunsPerDay} improvement runs reached. Raise it in Settings or try tomorrow.`;
     const avail = this.available();
     if (!avail.ok) return avail.reason;
@@ -525,17 +528,21 @@ export class Improver {
   }
 
   /** Called for every fresh gap. Debounced so a burst becomes one run. */
-  schedule(gapId: string) {
+  schedule(gapId: string, options: { ignoreDailyLimit?: boolean } = {}) {
     const set = this.o.settings.get();
-    if (set.selfImprove === "off" || set.improveRunsPerDay <= 0) return;
+    if (
+      set.selfImprove === "off" ||
+      (set.improveRunsPerDay <= 0 && !options.ignoreDailyLimit)
+    )
+      return;
     if (!this.available().ok) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
       // Prefer the most-seen open gap; the one that triggered us is a fallback.
       const open = this.o.store.gaps("open");
-      const pick = open[0]?.id ?? gapId;
-      void this.startAutomatically(pick);
+      const pick = options.ignoreDailyLimit ? gapId : (open[0]?.id ?? gapId);
+      void this.startAutomatically(pick, options);
     }, this.o.delayMs ?? 20000);
     this.timer.unref?.();
   }
@@ -599,7 +606,10 @@ export class Improver {
    * reach stated. An OS sandbox around the agent would be the stronger
    * answer and is not what this is.
    */
-  private async startAutomatically(gapId: string) {
+  private async startAutomatically(
+    gapId: string,
+    options: { ignoreDailyLimit?: boolean } = {},
+  ) {
     const gap = this.o.store.gap(gapId);
     const repo = this.o.repo();
     const ask = this.o.consent;
@@ -620,19 +630,22 @@ export class Improver {
         return;
       }
     }
-    await this.run(gapId).catch((e) =>
+    await this.run(gapId, options).catch((e) =>
       this.emit(gapId, "failed", e instanceof Error ? e.message : String(e)),
     );
   }
   /** Work one gap into a proposal. Resolves with the updated gap. */
-  async run(gapId: string): Promise<Gap> {
+  async run(
+    gapId: string,
+    options: { ignoreDailyLimit?: boolean } = {},
+  ): Promise<Gap> {
     const store = this.o.store;
     const set = this.o.settings.get();
     const gap = store.gap(gapId);
     if (!gap) throw new Error("Gap no longer exists.");
     if (gap.status !== "open")
       throw new Error(`This gap is ${gap.status}, not open.`);
-    const why = this.blocked();
+    const why = this.blocked(options);
     if (why) throw new Error(why);
     this.running = gap.id;
     const repo = resolve(this.o.repo());

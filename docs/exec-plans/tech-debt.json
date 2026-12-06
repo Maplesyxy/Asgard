@@ -244,6 +244,27 @@
       "domain": "Notifications",
       "debt": "Notifications have never been delivered for real, and Asgard cannot notify when it is not running: a reminder for a time when the app is closed is not possible",
       "settle": "One test from Settings with the ntfy app subscribed, and one finished turn with the window in the background; a login item or a scheduled wake is a separate decision"
+    },
+    {
+      "n": 41,
+      "since": "2026-12-05",
+      "domain": "Reasoning loop",
+      "debt": "An auto-loop has no ceiling on turns, tool rounds or spend, and skips the daily ceiling. A reviewer that keeps answering \"not satisfied\" readably keeps it going until the user stops it. Never run live since the limits were removed.",
+      "settle": "Run one real loop past four turns and record what it cost; decide whether an optional spend ceiling for loops comes back"
+    },
+    {
+      "n": 42,
+      "since": "2026-12-05",
+      "domain": "Engine",
+      "debt": "Parallel chats are tested with scripted transports only. Ending a chat (`Engine.end`) and every memory or settings edit are refused while any other chat runs, and an error from a chat in the background is shown over whichever chat is on screen.",
+      "settle": "Two real turns at once in the installed app; then scope the busy guard to the chat it protects"
+    },
+    {
+      "n": 43,
+      "since": "2026-12-05",
+      "domain": "Execution and the web",
+      "debt": "The full-disk scope is tested against the sandbox with real commands but has not carried a real turn, and macOS privacy prompts (Documents, Desktop, external volumes) were not observed.",
+      "settle": "One turn under full scope in a folder outside home in the installed app"
     }
   ],
   "closed": [

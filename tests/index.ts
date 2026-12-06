@@ -21,3 +21,4 @@ import "./plan-steps.test";
 import "./hillclimb-skill.test";
 import "./wire.test";
 import "./notify.test";
+import "./parallel.test";

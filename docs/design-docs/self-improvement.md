@@ -3,7 +3,7 @@ description: Gap ledger, worktree runs, proposals, trial and rollback, doc garde
 covers: [src/main/improve.ts, src/main/engine.ts, src/main/index.ts]
 tests: yes
 live: three gaps worked and applied by the installed app on its own, 2026-12-01 and 2026-12-02; doc gardening: the scan ran on this repository 2026-12-01, no agent run yet; pull requests: never against GitHub; diagnostics: scripted tests only, never called on a real turn
-reviewed: 2026-12-02
+reviewed: 2026-12-04
 ---
 # Self-improvement
 
@@ -26,7 +26,7 @@ Code: src/main/improve.ts, src/main/engine.ts (`recordGap`), src/main/index.ts (
 
 ### Self-improvement
 
-Asgard keeps a ledger of what it could not do. A gap is recorded from four places and nowhere else: the model's `report_gap` tool (it is told to say so to the user first, then report once), an attachment that had to be skipped (`index.ts` after `Attachments.read`), an auto-loop that ran out of turns with concrete items still missing, and the user pressing the flag on a reply. Gaps are deduplicated by fingerprint and counted; a repeat of an applied gap reopens it, a repeat of a dismissed one stays dismissed.
+Asgard keeps a ledger of what it could not do. A gap is recorded from three places and nowhere else: the model's `report_gap` tool (it is told to say so to the user first, then report once), an attachment that had to be skipped (`index.ts` after `Attachments.read`), and the user pressing the flag on a reply. Gaps are deduplicated by fingerprint and counted; a repeat of an applied gap reopens it, a repeat of a dismissed one stays dismissed.
 
 In a private chat the detail is withheld and only the title is kept, because the detail is what a coding agent later reads. One report is answered instead of recorded: a `report_gap` whose title is about running commands or reaching local files while `settings.execution` is off (`settingGap` in `engine.ts`). The result says `recorded: false`, names the setting, and states the two things that hold either way: an interactive login needs the user's own terminal because stdin is closed, and a file can be attached.
 
@@ -52,7 +52,7 @@ Two limits on that, both load-bearing. Approving a proposal gates _applying a di
 
 ### Starting a run, and where the source is
 
-`Improver.blocked()` is the one answer to "can a run start": self-improvement off, the daily limit, no source folder, no `claude` on the PATH, or a run already going. The "Improve now" button asks it first and shows the reason.
+`Improver.blocked()` is the one answer to "can a run start": self-improvement off, the daily limit, no source folder, no `claude` on the PATH, or a run already going. The "Improve now" button asks it first and shows the reason. A fresh gap reported during auto-loop bypasses the daily run limit; self-improvement off, the existing consent prompt, and the one-agent-at-a-time guard still apply. Test: "a gap from an auto-loop may start a run past the daily cap, but never past the off switch".
 
 The source folder is `repoPath` from Settings when set. Otherwise a development run uses the folder it was started from, and an installed app uses the checkout it was built from (`scripts/build.mjs` injects it as `__ASGARD_BUILT_FROM__`) when that folder still holds a git repository.
 

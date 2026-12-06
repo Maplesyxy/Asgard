@@ -341,6 +341,19 @@ label input[type="checkbox"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.chat-status {
+  flex: 0 0 auto;
+  margin-right: 1px;
+}
+.chat-done {
+  display: inline-flex;
+  color: var(--accent);
+}
+.project-filter .chat-status {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
 .chat-tools {
   display: flex;
   opacity: 0;

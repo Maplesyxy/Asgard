@@ -1,6 +1,65 @@
 {
   "plans": [
     {
+      "file": "active/2026-12-04-parallel-turns-access.md",
+      "steps": [
+        {
+          "n": 1,
+          "step": "Run chats concurrently with per-session cancellation, a spinner in the chat list while a chat runs and a tick when it finished unseen.",
+          "done": true,
+          "evidence": "Tests: \"two chats run at once: one waiting on a prompt does not hold the other\", \"stopping one chat leaves the other running\". Interface: `npm run test:ui`, the chat status check (27 of 27), with injected engine events. Two real turns at once: not yet.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 2,
+          "step": "Let auto-loop turns continue until reviewer satisfaction or user cancellation, bypassing configured turn, tool-round, spend and daily improvement caps; keep command approvals.",
+          "done": true,
+          "evidence": "Tests: \"the auto-loop has no turn limit: it runs until the reviewer is satisfied\", \"the auto-loop is not stopped by the spend ceilings, and never asks to pass one\". Added on review: three unreadable reviews in a row end the loop. Not run live.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 3,
+          "step": "Use the free pool for auto-loop review when the user selected it, so review does not invoke a paid fallback or ask for spend approval.",
+          "done": true,
+          "evidence": "Tests: \"a free-pool auto-loop is reviewed on the pool, and nothing asks to spend\", \"a free-pool turn outside a loop never asks to spend either\". Scripted transport; not run against the real pool.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 4,
+          "step": "Bypass the daily self-improvement run cap for gaps reported during auto-loop while preserving the off switch, consent prompt and single-run guard.",
+          "done": true,
+          "evidence": "Test: \"a gap from an auto-loop may start a run past the daily cap, but never past the off switch\". The scheduler path from a real loop: not run.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 5,
+          "step": "Add full-disk terminal scope with explicit UI choice, user-file consent and existing secret/persistence denials.",
+          "done": true,
+          "evidence": "Tests run real commands: \"the full-disk scope works in a folder outside home, which the home scope refuses\", \"the full-disk scope still cannot read keys or write a startup file\", \"the full-disk scope has no network unless the setting allows it\". A real turn under full scope in the installed app: not yet.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 6,
+          "step": "Update design docs and generated plan indexes.",
+          "done": true,
+          "evidence": "`npm run docs`; the docs tests pass.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 7,
+          "step": "Finish what the first pass left: merge with notifications, six type errors, stale auto-loop tests, the missing tick, a per-chat stop that kills its own command, and an end for a loop whose reviewer cannot answer.",
+          "done": true,
+          "evidence": "2026-12-05: `npx tsc --noEmit` and prettier clean; `npm test` and `npm run test:ui` (27 of 27) as recorded under Verification.",
+          "date": "2026-12-05"
+        },
+        {
+          "n": 8,
+          "step": "Exercise in the installed app: two chats at once, an auto-loop past four turns, a command under full-disk scope, a free-pool auto-loop with no spend prompt.",
+          "done": false
+        }
+      ]
+    },
+    {
       "file": "active/2026-12-02-hill-climbing.md",
       "steps": [
         {

@@ -2,8 +2,8 @@
 description: Deep/quick/worker, self-triage, latency; one loop and the advisor mesh removed 2026-12-01
 covers: [src/main/engine.ts, src/main/providers.ts]
 tests: yes
-live: evals 2026-10-30 and 2026-10-31; mesh 2026-10-31
-reviewed: 2026-12-02
+live: 2026-10-30 and 2026-10-31 observations predate the 2026-12-04 routing changes; current behavior not verified live
+reviewed: 2026-12-04
 ---
 # Tiers and routing
 
@@ -43,7 +43,9 @@ The detail (`FailureDetail`) is built only from what the app already holds: the 
 
 ### The loop
 
-A turn is one context from plan to answer on whichever tier serves it. The tool loop is bounded by `toolRounds` and `turnBudget` (a spend ceiling per turn: when reached, the next call offers no tools and carries a `<system-reminder>` to answer from what it has). The system prompt tells the model to write its plan in its text on the first turn and revise it as results arrive, and to batch independent tool calls (they run in parallel). A quick-tier turn that fails a deterministic check escalates to `deep`, which the eval saw work (Sonnet failed a JSON contract once; Fable took the turn over and passed).
+A turn is one context from plan to answer on whichever tier serves it. Ordinary turns are bounded by `toolRounds` and `turnBudget` (a spend ceiling per turn: when reached, the next call offers no tools and carries a `<system-reminder>` to answer from what it has). Auto-loop turns bypass these round and spend limits and continue until reviewer satisfaction or user cancellation. The system prompt tells the model to write its plan in its text on the first turn and revise it as results arrive, and to batch independent tool calls (they run in parallel). A quick-tier turn that fails a deterministic check escalates to `deep`, which the eval saw work (Sonnet failed a JSON contract once; Fable took the turn over and passed).
+
+Pool calls have a known zero price; zero must not be treated as missing pricing data by the spend gate. When a non-private session selects the free pool, auto-loop satisfaction checks and high-stakes review stay on the pool instead of silently invoking a paid Claude route. Pool exhaustion is surfaced as a pool failure. Tests: "a free-pool auto-loop is reviewed on the pool, and nothing asks to spend", "a free-pool turn outside a loop never asks to spend either".
 
 A review that fails is revised on `deep`.
 

@@ -227,7 +227,7 @@ app.whenReady().then(() => {
     },
     away: () => !win || win.isDestroyed() || !win.isFocused(),
   });
-  const askUser = async (request: ConsentRequest): Promise<Consent> => {
+  const askUserNow = async (request: ConsentRequest): Promise<Consent> => {
     {
       if (!win) return false;
       // Said before the window is brought forward, while "away" is still
@@ -281,6 +281,17 @@ app.whenReady().then(() => {
       });
       return response === 2 ? "always" : response === 1;
     }
+  };
+  // Multiple chats may reach consent at once. Show one prompt at a time so
+  // each request stays visible and each answer belongs to the right command.
+  let consentTail: Promise<void> = Promise.resolve();
+  const askUser = (request: ConsentRequest): Promise<Consent> => {
+    const pending = consentTail.then(() => askUserNow(request));
+    consentTail = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    return pending;
   };
   const clients = new Clients(settings);
   engine = new Engine(
@@ -374,8 +385,8 @@ app.whenReady().then(() => {
   });
   const improving = improver;
   if (!headless) engine.onNotify = (e) => void notifier.send(e);
-  engine.onGap = (gap, fresh) => {
-    if (fresh) improving.schedule(gap.id);
+  engine.onGap = (gap, fresh, autoLoop) => {
+    if (fresh) improving.schedule(gap.id, { ignoreDailyLimit: autoLoop });
   };
   // An applied improvement is on trial until the app has stayed up with it.
   // If the last start under it ended without a quit, it is taken back out
@@ -528,7 +539,6 @@ app.whenReady().then(() => {
     "newSession",
     z.object({ project: z.string().max(100), isPrivate: z.boolean() }).strict(),
     (v) => {
-      idle();
       return store.newSession(v.project, v.isPrivate);
     },
   );
@@ -599,7 +609,15 @@ app.whenReady().then(() => {
       if (!event.sender.isDestroyed()) event.sender.send("asgard:stream", e);
     });
     const last = outcome as Extract<StreamEvent, { type: "loop" }> | null;
-    if (v.autoLoop && last && Notification.isSupported() && !win?.isFocused())
+    // The notifier's own "finished" line covers this when it is switched on;
+    // two pings for one loop is one too many.
+    if (
+      v.autoLoop &&
+      last &&
+      !(settings.get().notifyDesktop && settings.get().notifyDone) &&
+      Notification.isSupported() &&
+      !win?.isFocused()
+    )
       new Notification({
         title: last.satisfactory ? "Asgard finished" : "Asgard stopped",
         body: last.reason,
@@ -608,7 +626,7 @@ app.whenReady().then(() => {
     return saved;
   });
   // Deliberately outside `idle()`: stopping is only useful while busy.
-  handler("cancel", z.undefined(), () => engine.cancel());
+  handler("cancel", z.string().uuid().optional(), (id) => engine.cancel(id));
   handler("endSession", z.string().uuid(), (id) => engine.end(id));
   handler("deleteSession", z.string().uuid(), (id) => {
     idle();

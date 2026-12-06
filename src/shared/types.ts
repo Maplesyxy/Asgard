@@ -259,26 +259,23 @@ export const SettingsSchema = z
      *
      * Empty is the default and the strict one: commands run in a throwaway
      * directory that cannot read the home directory at all, which is right
-     * for verifying a claim and useless for doing work. Set to a path inside
-     * the home directory and commands run *there*, with the home directory
-     * readable and writable except for the secrets and persistence paths the
-     * executor denies outright. That is the difference between a sandbox that
-     * checks an exit code and one that can edit the user's files, so it is a
-     * path they type, never a default and never something a model can set.
+     * for verifying a claim and useless for doing work. Home scope runs in a
+     * path inside home. Full scope accepts any existing working directory;
+     * macOS privacy controls still apply. Both deny credential paths and
+     * startup persistence writes. The user chooses the path; the model cannot.
      */
     workspaceDir: z.string().max(400),
     /**
-     * Where commands run. `home` (the default) runs them in `workspaceDir`,
-     * or the home directory when that is blank, with the user's files
-     * readable and writable and secrets denied by the sandbox; `isolated`
-     * runs them in a throwaway directory that cannot see the home folder.
+     * Where commands run. `home` (the default) runs in `workspaceDir` or home,
+     * and reaches home files; `full` can reach paths allowed by macOS;
+     * `isolated` runs in a throwaway directory that cannot see home. Protected
+     * credentials and startup persistence files stay denied.
      */
-    executionScope: z.enum(["isolated", "home"]),
+    executionScope: z.enum(["isolated", "home", "full"]),
     /**
-     * Whether commands in the home scope may use the network. On, so that
+     * Whether commands in home/full scopes may use the network. On, so that
      * package managers, logins and pulls work the way they do in a terminal;
-     * the isolated scope stays offline whatever this says. The trust prompt
-     * at the start of a conversation names it.
+     * isolated stays offline whatever this says. The trust prompt names it.
      */
     commandNetwork: z.boolean(),
     /**
@@ -317,10 +314,6 @@ export const SettingsSchema = z
     delegationLimit: z.number().int().min(0).max(12),
     /** Named subagents the orchestrator may delegate to. */
     roles: z.array(RoleSchema).max(12),
-    /** Most automatic follow-up turns one auto-loop request may take. */
-    loopLimit: z.number().int().min(1).max(10),
-    /** USD ceiling for one auto-loop request. 0 removes the ceiling. */
-    loopBudget: z.number().min(0).max(100),
     /** Exchange rounds in a council: 1 is independent views only. */
     councilRounds: z.number().int().min(1).max(3),
     /** How many participants a council seats. Seats go to distinct vendors first. */
@@ -458,8 +451,6 @@ export const DEFAULT_SETTINGS: Settings = {
   keepToolResults: 4,
   delegationLimit: 6,
   roles: DEFAULT_ROLES,
-  loopLimit: 4,
-  loopBudget: 1,
   councilRounds: 2,
   councilSeats: 3,
   // Off: ordinary turns run on the quick tier. Measured 2026-10-30/31 over
@@ -534,9 +525,15 @@ export const RETIRED_DEFAULTS: Partial<Record<keyof Settings, unknown[]>> = {
  * dropped on read instead of being reported as a newer build's settings.
  * `singleLoop` and `advisorMesh` went on 2026-12-01: measured live, the mesh
  * beat nothing at twelve times the cost and one loop matched the quick tier
- * at seven times the cost.
+ * at seven times the cost. `loopLimit` and `loopBudget` went on 2026-12-04:
+ * auto-loop now ends only when review is satisfied or the user stops it.
  */
-export const RETIRED_KEYS = ["singleLoop", "advisorMesh"];
+export const RETIRED_KEYS = [
+  "singleLoop",
+  "advisorMesh",
+  "loopLimit",
+  "loopBudget",
+];
 export type Provider = "claude" | "chatgpt" | "gemini" | "deepseek" | "pool";
 /**
  * Which Claude model a call runs on. `deep` orchestrates and writes final
@@ -729,7 +726,7 @@ export type StreamEvent =
       sessionId: string;
       type: "loop";
       iteration: number;
-      limit: number;
+      limit?: number;
       satisfactory: boolean;
       reason: string;
     }
@@ -1003,7 +1000,7 @@ export interface API {
   setPrivate(id: string, value: boolean): Promise<{ private: boolean }>;
   send(req: SendInput): Promise<Session>;
   /** Abort the request in flight. Resolves whether or not one was running. */
-  cancel(): Promise<void>;
+  cancel(sessionId?: string): Promise<void>;
   endSession(id: string): Promise<Session>;
   deleteSession(id: string): Promise<void>;
   renameSession(id: string, title: string): Promise<void>;

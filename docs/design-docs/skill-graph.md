@@ -2,8 +2,8 @@
 description: The user's local repo and website graph as a tool: query, add, curate, the map window
 covers: [src/main/skillgraph.ts, src/main/engine.ts, src/main/index.ts]
 tests: yes, with a stub runner
-live: `query` through the real executor and sandbox 2026-12-02 (outside the app, no model turn); `add_repo`, `curate` and the map window: never
-reviewed: 2026-12-02
+live: 2026-12-02 observations predate the 2026-12-04 auto-loop changes; current behavior not verified live
+reviewed: 2026-12-04
 ---
 # The skill graph
 
@@ -12,7 +12,7 @@ Code: src/main/skillgraph.ts, src/main/engine.ts (`SKILL_GRAPH`, `skillGraphTool
 ## Rules
 
 - The graph's tools run through the executor in home scope, with every command line built by code. Test: "the skill graph runs its own tools through the runner in home scope, with arguments built here and never a model-written line".
-- Querying is free; adding and curating ask; the auto-loop gets neither. Test: "skill_graph is offered only when the graph exists; querying is free, adding and curating ask, and the auto-loop gets neither".
+- Querying is free; adding and curating ask, in an auto-loop as anywhere else. Test: "skill_graph is offered only when the graph exists; querying is free, adding and curating ask".
 - A query uses the network only until the embedding model is on disk. Test: "the first skill-graph query may fetch the embedding model, and later ones run offline".
 - With no model on disk and no network, a query is refused before anything runs. Test: "a skill-graph query with no model on disk and no network is refused before anything runs".
 - Nothing is added to the graph without the user saying so. (no test: it is the consent prompt)
@@ -29,7 +29,7 @@ That keeps the rule that the executor is the only thing in Asgard that runs anyt
 
 It needs the network and refuses with a pointer to Settings when `commandNetwork` is off. `add_website` asks with the entry's name and summary shown; it fetches nothing, since a website reference records what the user and Astro observed. `curate` writes exactly the curated fields of one existing entry in `data/repos.json` and rebuilds; it asks (`skill-graph-curate`) only when the verdict it would set is `pass` or `pass-with-notes`, because that is what makes an entry recommendable, and the prompt shows every field it would write. A curation to `hold` or `fail` is written without a question: it recommends nothing.
 
-The auto-loop may query and may not add or curate, for the reason it may not run commands on the user's files: a prompt with nobody at the keyboard is not consent.
+The auto-loop may query, add, and curate. Adding and curating retain their normal approval rules; an auto-loop operation that needs approval waits for the user rather than treating silence as consent.
 
 The embedding model is the one thing `query` may need the network for, once. The graph's tools load it with fastembed, whose default cache is a folder under the temporary directory, and the executor gives every command a temporary directory of its own. So under the sandbox the cache was always empty, the library tried to download the model, and with the network off every query failed with a traceback.
 

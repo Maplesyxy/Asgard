@@ -1,9 +1,9 @@
 ---
-description: Cards in the conversation, the panel, versions, opening while a reply is written, pop-out and download
+description: Cards in the conversation, chat-list run status, the panel, versions, opening while a reply is written, pop-out and download
 covers: [src/renderer/main.tsx, src/renderer/style.css, src/main/index.ts]
 tests: no
-live: built app on a scratch profile 2026-12-01; not the self-opening, download or pop-out
-reviewed: 2026-12-01
+live: built app on a scratch profile 2026-12-01; chat-list status, self-opening, download and pop-out not verified
+reviewed: 2026-12-05
 ---
 # Side panel
 
@@ -14,6 +14,7 @@ Code: src/renderer/main.tsx (`CodeBlock`, `ArtifactPanel`, `VersionSlider`, `Sav
 - A page or drawing is previewed in a frame with an empty sandbox, so nothing in it runs. Test: `npm run test:ui`, the split-view check.
 - The pop-out window runs no scripts and loads nothing from the network. (no test)
 - Download writes one file, to the place the user picks in the system dialog. (no test)
+- The chat list shows a spinner beside a chat while its turn runs, and a tick once it finishes if another chat was on screen; opening the chat clears the tick. A project's filter button shows the spinner while any of its chats runs. Test: `npm run test:ui`, the chat status check.
 - Each conversation keeps its own open items and its own active one. Test: `npm run test:ui`, the rail check.
 - Versions are offered only for a block that names its own file. Test: `npm run test:ui`, the version slider check.
 - A block opened while it is being written keeps one tab when the reply ends. (no test: no streamed reply is driven)

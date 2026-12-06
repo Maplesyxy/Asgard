@@ -35,21 +35,23 @@ export const LIMITS = {
 };
 export interface RunSpec {
   command: string;
+  signal?: AbortSignal;
   /** Files written into the workspace before the command runs. */
   files?: Record<string, string>;
   timeoutMs?: number;
   /**
    * `isolated` (the default) runs in a throwaway workspace that cannot see the
-   * home directory. `home` runs in `cwd` with the home directory readable and
-   * writable minus SECRETS and NO_PERSIST. Defaulting to the stricter one
+   * home directory. `home` runs in `cwd` inside home; `full` runs in any
+   * selected directory. Both deny SECRETS and writes to NO_PERSIST. Defaulting
+   * to the stricter one
    * means a caller that forgets to pass a scope gets the safe one.
    */
   scope?: Scope;
-  /** Allow the network. Honoured in `home` scope only; isolated stays offline. */
+  /** Allow the network. Honoured in home/full scopes; isolated stays offline. */
   network?: boolean;
   /** Colon-separated PATH override; blank or missing means the login shell's. */
   path?: string;
-  /** Working directory for `home` scope. Must be inside the home directory. */
+  /** Working directory for home/full scopes. Home must stay inside home. */
   cwd?: string;
 }
 export interface RunResult {
@@ -106,7 +108,7 @@ export const NO_PERSIST = [
   ".profile",
   "Library/LaunchAgents",
 ];
-export type Scope = "isolated" | "home";
+export type Scope = "isolated" | "home" | "full";
 export const BASE_PATH =
   "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";
 /** `first` ahead of `base`, duplicates and empty entries dropped. */
@@ -123,11 +125,9 @@ export function mergePath(first: string, base: string) {
  * directory at all. It is what `experiment` probes run under, because a
  * measurement should not depend on anything outside what it was given.
  *
- * `home` is for working on the user's actual files. Reads and writes are
- * allowed across the home directory minus the lists above, writes outside it
- * are refused entirely, and the network stays denied in both -- an isolated
- * sandbox with a network is just a shell with extra steps, and the whole point
- * of denying it is that a command cannot post what it has read anywhere.
+ * `home` is for working on the user's home files. `full` can reach paths the
+ * app and macOS allow. Both still deny the lists above. Network access stays
+ * separately controlled by Settings.
  *
  * Rule order matters: sandbox profiles take the *last* matching rule, so the
  * denylists come after the home-wide allow. Verified by tests that run real
@@ -177,6 +177,14 @@ export function profile(
       `(allow file-write* (subpath ${literal(workspace)}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr"))`,
       `(deny file-read* (subpath ${literal(home)}))`,
       `(allow file-read* (subpath ${literal(workspace)}))`,
+    ].join("\n");
+  if (scope === "full")
+    return [
+      "(version 1)",
+      "(allow default)",
+      ...(network ? [] : ["(deny network*)"]),
+      `(deny file-read* file-write* ${under(SECRETS)})`,
+      `(deny file-write* ${under(NO_PERSIST)})`,
     ].join("\n");
   return [
     "(version 1)",
@@ -290,17 +298,18 @@ export class Executor {
   async run(spec: RunSpec, workspace = this.workspace()): Promise<RunResult> {
     const started = Date.now();
     const scope = spec.scope ?? "isolated";
-    // Resolved and re-checked here rather than trusted from the caller: the
-    // profile grants the whole home directory under this scope, so a cwd
-    // outside it would run with write access to a tree never granted.
+    // Resolved here rather than trusted from the caller. Home scope is checked
+    // against home; full scope relies on the explicit Settings grant.
     let cwd = workspace;
-    if (scope === "home") {
+    if (scope !== "isolated") {
       if (!spec.cwd)
-        throw new Error(
-          "A working directory is required to run in home scope.",
-        );
+        throw new Error("A working directory is required for this scope.");
       cwd = realpathSync(spec.cwd);
-      if (cwd !== this.home && !cwd.startsWith(this.home + "/"))
+      if (
+        scope === "home" &&
+        cwd !== this.home &&
+        !cwd.startsWith(this.home + "/")
+      )
         throw new Error(
           `The working directory must be inside ${this.home}; ${cwd} is not.`,
         );
@@ -337,7 +346,12 @@ export class Executor {
     const profilePath = join(workspace, ".asgard-profile.sb");
     writeFileSync(
       profilePath,
-      profile(workspace, this.home, scope, scope === "home" && !!spec.network),
+      profile(
+        workspace,
+        this.home,
+        scope,
+        scope !== "isolated" && !!spec.network,
+      ),
     );
     const timeout = Math.min(
       this.limits.maxTimeoutMs,
@@ -357,7 +371,7 @@ export class Executor {
           // -- but TMPDIR stays in the throwaway workspace either way.
           env: {
             PATH: this.searchPath(spec.path),
-            HOME: scope === "home" ? this.home : workspace,
+            HOME: scope === "isolated" ? workspace : this.home,
             TMPDIR: workspace,
             LANG: "en_US.UTF-8",
             TERM: "dumb",
@@ -383,17 +397,24 @@ export class Executor {
       };
       child.stdout.on("data", collect("out"));
       child.stderr.on("data", collect("err"));
-      const timer = setTimeout(() => {
-        timedOut = true;
+      const kill = () => {
         // Kill the group: a shell that spawned children leaves orphans.
         try {
           process.kill(-child.pid!, "SIGKILL");
         } catch {
           child.kill("SIGKILL");
         }
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        kill();
       }, timeout);
+      const onAbort = () => kill();
+      if (spec.signal?.aborted) kill();
+      else spec.signal?.addEventListener("abort", onAbort, { once: true });
       const finish = (exitCode: number | null) => {
         clearTimeout(timer);
+        spec.signal?.removeEventListener("abort", onAbort);
         this.live.delete(child);
         done({
           ...base,

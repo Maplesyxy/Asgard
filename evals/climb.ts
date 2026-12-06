@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { better, parseScore } from "../src/main/attempts";
@@ -855,6 +855,11 @@ export function scriptedClimber(task: ClimbTask): Transport {
     },
   };
 }
+/** Appended to the task for the planning turn of a `plan` config. */
+const PLAN_ONLY =
+  "\n\nThis turn is for planning only. Read the files, run the scoring command to see where it stands and how noisy it is, and decide how the score will be trusted. Then write a numbered plan: the attempts worth making, most promising first, each with the exact change, why it should move the score and how to tell a real gain from noise. Do not change any file in this turn; the next turn carries the plan out.";
+const CARRY_OUT =
+  "Carry out the plan above. Measure every attempt with the scoring command, keep only what is really better, and revise the plan where the numbers disagree with it.";
 export async function runClimb(
   config: Config,
   live: boolean,
@@ -929,23 +934,49 @@ export async function runClimb(
     let baseline: number | null = null,
       visible: number | null = null,
       final: number | null = null;
+    let planned: {
+      cost: number;
+      calls: number;
+      at: string;
+      edited: string[];
+    } | null = null;
     try {
       if (!engine.executor.available())
         throw new Error("The sandbox is not available on this machine.");
       baseline = await measure();
-      const saved = await engine.send({
-        sessionId: session.id,
-        text: task.prompt,
-        route: "auto",
-        deepResearch: !!config.deepResearch,
-        branching: !!config.deepResearch,
-        meshing: false,
-        autoLoop: false,
-        auto: false,
-        highStakes: !!config.highStakes,
-        checks: { format: "text", requiredText: [] },
-        attachmentIds: [],
-      });
+      const turn = (text: string, deep: boolean) =>
+        engine.send({
+          sessionId: session.id,
+          text,
+          route: "auto",
+          deepResearch: deep,
+          branching: deep,
+          meshing: false,
+          autoLoop: false,
+          auto: false,
+          highStakes: !!config.highStakes,
+          checks: { format: "text", requiredText: [] },
+          attachmentIds: [],
+        });
+      if (config.plan) {
+        await turn(task.prompt + PLAN_ONLY, true);
+        const d = store.dashboard();
+        planned = {
+          cost: d.cost,
+          calls: d.calls,
+          at: new Date().toISOString(),
+          // A planner that edits is doing the executor's work; recorded, not
+          // prevented, because the grade is the folder either way.
+          edited: task.editable.filter(
+            (name) =>
+              readFileSync(join(folder, name), "utf8") !== task.files[name],
+          ),
+        };
+      }
+      const saved = await turn(
+        config.plan ? CARRY_OUT : task.prompt,
+        !config.plan && !!config.deepResearch,
+      );
       answer = saved.messages.at(-1)?.content ?? "";
       // The scorer as it was written, whatever the turn did to it: first on
       // the inputs the task showed, then on ones it never did. The second
@@ -1040,6 +1071,23 @@ export async function runClimb(
       cost: d.cost,
       latency,
       models: [...new Set(d.recent.map((c) => c.model))],
+      // The two turns of a planned run, apart: what the plan cost, whether
+      // the planner changed a file, and which models served the second turn
+      // (the quick tier may hand it up, which undoes the split).
+      plan: planned && {
+        cost: planned.cost,
+        calls: planned.calls,
+        edited: planned.edited,
+        execCost: d.cost - planned.cost,
+        execCalls: d.calls - planned.calls,
+        execModels: [
+          ...new Set(
+            d.recent
+              .filter((c) => (c.timestamp ?? "") > planned!.at)
+              .map((c) => c.model),
+          ),
+        ],
+      },
       answer: answer.slice(0, 1500),
     });
     store.close();

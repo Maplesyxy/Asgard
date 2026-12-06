@@ -1100,7 +1100,7 @@ interface Live {
   provider?: Provider;
   tools: string[];
   delegates: { task: string; done: boolean }[];
-  loop?: { iteration: number; limit: number; reason: string };
+  loop?: { iteration: number; limit?: number; reason: string };
 }
 const EMPTY_LIVE = {
   text: "",
@@ -1117,7 +1117,7 @@ function LiveTurn({ live }: { live: Live }) {
         {live.stage}
         {live.provider ? " · " + PROVIDER_LABEL[live.provider] : ""}
         {live.loop
-          ? ` · pass ${live.loop.iteration} of ${live.loop.limit}`
+          ? ` · pass ${live.loop.iteration}${live.loop.limit ? ` of ${live.loop.limit}` : ""}`
           : ""}
       </div>
       {live.thinking && <Thinking text={live.thinking} live />}
@@ -1187,7 +1187,7 @@ function App() {
     [chatQuery, setChatQuery] = useState(""),
     [memoryOpen, setMemoryOpen] = useState(false),
     [contextOpen, setContextOpen] = useState(false),
-    [busy, setBusy] = useState(false),
+    [working, setWorking] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     // The project new chats open in: the last one used, remembered on this
@@ -1206,7 +1206,15 @@ function App() {
     [route, setRoute] = useState<Route>("auto"),
     [attached, setAttached] = useState<Attachment[]>([]),
     [dragging, setDragging] = useState(false),
-    [live, setLive] = useState<Live | null>(null),
+    [runningSessions, setRunningSessions] = useState<Record<string, boolean>>(
+      {},
+    ),
+    [liveBySession, setLiveBySession] = useState<Record<string, Live>>({}),
+    // Chats whose turn finished while another chat was on screen. A tick in
+    // the list until the chat is opened, so a reply is not missed.
+    [finishedSessions, setFinishedSessions] = useState<Record<string, boolean>>(
+      {},
+    ),
     [atBottom, setAtBottom] = useState(true),
     [renaming, setRenaming] = useState(""),
     [renameText, setRenameText] = useState(""),
@@ -1230,6 +1238,16 @@ function App() {
   const chatEnd = useRef<HTMLDivElement>(null),
     composer = useRef<HTMLTextAreaElement>(null);
   const session = state.sessions.find((s) => s.id === active);
+  const busy = working || !!runningSessions[active];
+  const live = active ? (liveBySession[active] ?? null) : null;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const sendingRef = useRef(new Set<string>());
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const runningProjects = new Set(
+    state.sessions.filter((s) => runningSessions[s.id]).map((s) => s.project),
+  );
   // Side panels: each conversation keeps its own tabs, so switching chats
   // switches what is open beside them and coming back finds it as it was.
   const [panels, setPanels] = useState<
@@ -1384,6 +1402,15 @@ function App() {
     );
     return data;
   }
+  function openChat(id: string) {
+    setActive(id);
+    setFinishedSessions((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
   /** "Didn't work": log the exchange as a gap for the improver. */
   async function flag(index: number) {
     if (!session) return;
@@ -1406,7 +1433,7 @@ function App() {
   }
   async function run(fn: () => Promise<unknown>) {
     setError("");
-    setBusy(true);
+    setWorking(true);
     try {
       await fn();
     } catch (e) {
@@ -1417,7 +1444,7 @@ function App() {
       if (message === "Stopped.") setNotice("Stopped.");
       else setError(message);
     } finally {
-      setBusy(false);
+      setWorking(false);
     }
   }
   // System is resolved here rather than in a media query, so the stylesheet
@@ -1455,30 +1482,73 @@ function App() {
           if (e.stage !== "progress") void refresh();
           return;
         }
-        setLive((prev) => {
-          if (e.type === "done")
-            return prev && { ...prev, stage: "Saving to memory" };
+        if (e.type === "done") {
+          setRunningSessions((prev) => {
+            if (!prev[e.sessionId]) return prev;
+            const next = { ...prev };
+            delete next[e.sessionId];
+            return next;
+          });
+          // A tick only when the user is looking somewhere else: the chat on
+          // screen has just shown its own reply.
+          if (activeRef.current !== e.sessionId || screenRef.current !== "chat")
+            setFinishedSessions((prev) => ({ ...prev, [e.sessionId]: true }));
+          // A turn this window sent is still being saved, and `send` clears
+          // it when that returns. Any other has nothing left to wait for.
+          setLiveBySession((all) => {
+            const next = { ...all };
+            if (sendingRef.current.has(e.sessionId))
+              next[e.sessionId] = {
+                ...(all[e.sessionId] ?? {
+                  sessionId: e.sessionId,
+                  ...EMPTY_LIVE,
+                }),
+                stage: "Saving to memory",
+              };
+            else delete next[e.sessionId];
+            return next;
+          });
+          return;
+        }
+        // Running is what the engine says, not only what this window sent.
+        setRunningSessions((prev) =>
+          prev[e.sessionId] ? prev : { ...prev, [e.sessionId]: true },
+        );
+        setLiveBySession((all) => {
+          const prev = all[e.sessionId] ?? null;
           const base: Live =
             prev && prev.sessionId === e.sessionId
               ? prev
               : { sessionId: e.sessionId, ...EMPTY_LIVE };
           if (e.type === "stage")
             return {
-              ...base,
-              ...EMPTY_LIVE,
-              sessionId: base.sessionId,
-              stage: e.stage,
-              provider: e.provider ?? base.provider,
+              ...all,
+              [e.sessionId]: {
+                ...base,
+                ...EMPTY_LIVE,
+                sessionId: base.sessionId,
+                stage: e.stage,
+                provider: e.provider ?? base.provider,
+              },
             };
           if (e.type === "tool")
-            return { ...base, tools: [...base.tools, e.name].slice(-8) };
+            return {
+              ...all,
+              [e.sessionId]: {
+                ...base,
+                tools: [...base.tools, e.name].slice(-8),
+              },
+            };
           if (e.type === "loop")
             return {
-              ...base,
-              loop: {
-                iteration: e.iteration,
-                limit: e.limit,
-                reason: e.reason,
+              ...all,
+              [e.sessionId]: {
+                ...base,
+                loop: {
+                  iteration: e.iteration,
+                  limit: e.limit,
+                  reason: e.reason,
+                },
               },
             };
           if (e.type === "council") {
@@ -1488,7 +1558,10 @@ function App() {
                   d.task === task ? { ...d, done: d.done || e.done } : d,
                 )
               : [...base.delegates, { task, done: e.done }];
-            return { ...base, delegates: delegates.slice(-10) };
+            return {
+              ...all,
+              [e.sessionId]: { ...base, delegates: delegates.slice(-10) },
+            };
           }
           if (e.type === "delegated") {
             const delegates = base.delegates.some((d) => d.task === e.task)
@@ -1496,11 +1569,20 @@ function App() {
                   d.task === e.task ? { ...d, done: d.done || e.done } : d,
                 )
               : [...base.delegates, { task: e.task, done: e.done }];
-            return { ...base, delegates: delegates.slice(-10) };
+            return {
+              ...all,
+              [e.sessionId]: { ...base, delegates: delegates.slice(-10) },
+            };
           }
           if (e.type === "thinking")
-            return { ...base, thinking: base.thinking + e.text };
-          return { ...base, text: base.text + e.text };
+            return {
+              ...all,
+              [e.sessionId]: { ...base, thinking: base.thinking + e.text },
+            };
+          return {
+            ...all,
+            [e.sessionId]: { ...base, text: base.text + e.text },
+          };
         });
       }),
     [],
@@ -1515,7 +1597,8 @@ function App() {
         e.preventDefault();
         setMemoryOpen(true);
       }
-      if (e.key === "Escape" && liveRef.current) void api.cancel();
+      if (e.key === "Escape" && liveRef.current)
+        void api.cancel(activeRef.current);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -1585,7 +1668,7 @@ function App() {
       const s = empty ?? (await api.newSession(project, false));
       setProject(s.project);
       await refresh();
-      setActive(s.id);
+      openChat(s.id);
       setScreen("chat");
       composer.current?.focus();
     });
@@ -1609,7 +1692,7 @@ function App() {
       const s = await api.newSession(value, wasPrivate);
       setProject(s.project);
       await refresh();
-      setActive(s.id);
+      openChat(s.id);
       setScreen("chat");
       composer.current?.focus();
     });
@@ -1618,44 +1701,78 @@ function App() {
     const prompt = (override ?? text).trim();
     if (!prompt || busy) return;
     setAtBottom(true);
-    await run(async () => {
+    setError("");
+    let sessionId = session?.id ?? "";
+    try {
       const schema = jsonSchema.trim() ? JSON.parse(jsonSchema) : undefined;
       let s = session;
       if (!s || s.ended) {
         s = await api.newSession(project, false);
-        setActive(s.id);
+        openChat(s.id);
       }
+      sessionId = s.id;
+      if (runningSessions[sessionId]) return;
       const ids = attached.filter((a) => a.included).map((a) => a.id);
       if (!override) setText("");
       setAttached([]);
-      setLive({ sessionId: s.id, ...EMPTY_LIVE });
+      sendingRef.current.add(sessionId);
+      setRunningSessions((prev) => ({ ...prev, [sessionId]: true }));
+      setLiveBySession((prev) => ({
+        ...prev,
+        [sessionId]: { sessionId, ...EMPTY_LIVE },
+      }));
+      const updated = await api.send({
+        sessionId,
+        text: prompt,
+        route,
+        deepResearch,
+        highStakes,
+        branching,
+        meshing,
+        autoLoop,
+        checks: {
+          format,
+          jsonSchema: schema,
+          requiredText: required.split("\n").filter(Boolean),
+        },
+        attachmentIds: ids,
+      });
+      // The reply carries reasoning only on this one response object; stash
+      // it before refresh() replaces the session with the stored copy.
+      const reply = updated.messages.at(-1);
+      if (reply?.role === "assistant" && reply.reasoning)
+        setThoughts((t) => ({
+          ...t,
+          [updated.id + ":" + reply.at]: reply.reasoning as string,
+        }));
+    } catch (e) {
+      const message = (e as Error).message.replace(
+        /^Error invoking remote method '[^']+': Error: /,
+        "",
+      );
+      if (message === "Stopped.") setNotice("Stopped.");
+      else setError(message);
+    } finally {
       try {
-        const updated = await api.send({
-          sessionId: s.id,
-          text: prompt,
-          route,
-          deepResearch,
-          highStakes,
-          checks: {
-            format,
-            jsonSchema: schema,
-            requiredText: required.split("\n").filter(Boolean),
-          },
-          attachmentIds: ids,
-        });
-        // The reply carries reasoning only on this one response object; stash
-        // it before refresh() replaces the session with the stored copy.
-        const reply = updated.messages.at(-1);
-        if (reply?.role === "assistant" && reply.reasoning)
-          setThoughts((t) => ({
-            ...t,
-            [updated.id + ":" + reply.at]: reply.reasoning as string,
-          }));
-      } finally {
         await refresh();
-        setLive(null);
+      } finally {
+        if (sessionId) {
+          sendingRef.current.delete(sessionId);
+          setRunningSessions((prev) => {
+            if (!prev[sessionId]) return prev;
+            const next = { ...prev };
+            delete next[sessionId];
+            return next;
+          });
+          setLiveBySession((prev) => {
+            if (!prev[sessionId]) return prev;
+            const next = { ...prev };
+            delete next[sessionId];
+            return next;
+          });
+        }
       }
-    });
+    }
   }
   async function addFiles(list: FileList | null) {
     const files = Array.from(list ?? []);
@@ -1693,7 +1810,7 @@ function App() {
     await run(async () => {
       const forked = await api.forkSession(session.id, index);
       await refresh();
-      setActive(forked.id);
+      openChat(forked.id);
       setNotice("Branched. The original chat is untouched.");
     });
   }
@@ -1828,7 +1945,7 @@ function App() {
           )}
           <button
             className={"ghost chipish" + (autoLoop ? " on" : "")}
-            title="Keep going until an independent reviewer says the request is met, or a limit stops it. Esc stops it at any point."
+            title="Keep going until an independent reviewer says the request is met. Esc stops it at any point."
             onClick={() => setAutoLoop(!autoLoop)}
           >
             <RefreshCw size={14} /> Auto-loop
@@ -1853,7 +1970,7 @@ function App() {
             className="send stop"
             aria-label="Stop generating"
             title="Stop (Esc)"
-            onClick={() => void api.cancel()}
+            onClick={() => void api.cancel(active)}
           >
             <Square size={13} />
           </button>
@@ -1909,7 +2026,7 @@ function App() {
           </div>
           <button
             className="new-chat"
-            disabled={busy}
+            disabled={working}
             onClick={() => void newSession()}
           >
             <Plus size={15} /> New chat
@@ -1938,6 +2055,13 @@ function App() {
                     setProjectFilter(projectFilter === path ? "" : path)
                   }
                 >
+                  {runningProjects.has(path) && (
+                    <span
+                      className="spinner chat-status"
+                      title="A chat in this project is running"
+                      aria-label="A chat in this project is running"
+                    />
+                  )}
                   {title}
                 </button>
               ))}
@@ -1978,7 +2102,7 @@ function App() {
                       <button
                         className="chat-link"
                         onClick={() => {
-                          setActive(s.id);
+                          openChat(s.id);
                           setScreen("chat");
                         }}
                         onDoubleClick={() => {
@@ -1987,6 +2111,23 @@ function App() {
                         }}
                       >
                         {s.private && <LockKeyhole size={11} />}
+                        {runningSessions[s.id] ? (
+                          <span
+                            className="spinner chat-status"
+                            title="Chat is running"
+                            aria-label="Chat is running"
+                          />
+                        ) : (
+                          finishedSessions[s.id] && (
+                            <span
+                              className="chat-status chat-done"
+                              title="Finished while you were elsewhere"
+                              aria-label="Chat has a new reply"
+                            >
+                              <Check size={12} />
+                            </span>
+                          )
+                        )}
                         <span>{s.title}</span>
                       </button>
                       <span className="chat-tools">
@@ -3582,12 +3723,16 @@ function SettingsView({
                   onChange={(e) =>
                     setValues({
                       ...values,
-                      executionScope: e.target.value as "isolated" | "home",
+                      executionScope: e.target.value as
+                        "isolated" | "home" | "full",
                     })
                   }
                 >
                   <option value="home">
                     Your files (home folder or the directory below)
+                  </option>
+                  <option value="full">
+                    Full disk (macOS permissions apply)
                   </option>
                   <option value="isolated">Isolated throwaway directory</option>
                 </select>
@@ -3606,14 +3751,13 @@ function SettingsView({
               />
             </label>
             <p className="muted small">
-              In the home scope commands run in your home folder, or in the path
-              you give here, able to read and write your files. The isolated
-              scope runs them in a throwaway directory that cannot see your home
-              folder at all, always offline — useful for checking an exit code,
-              useless for real work. In both, SSH keys, cloud and npm
-              credentials, browser data, Mail, Messages and shell startup files
-              stay blocked by the sandbox, and the auto-loop is refused outright
-              — approving a command needs someone at the keyboard.
+              Home scope reads and writes your home folder. Full disk scope
+              reaches other paths allowed by macOS. Isolated scope uses a
+              throwaway folder with no access to your files and no network.
+              Credentials, browser data, Mail, Messages and shell startup
+              persistence files stay blocked. Commands that touch your files
+              still ask for approval, including during auto-loop; interactive
+              prompts need your own terminal.
             </p>
             <label className="field">
               <span>

@@ -2,8 +2,8 @@
 description: Objectives, attempts as rows, checkpoints of the working folder, the rendered record, the done-gate and the step back
 covers: [src/main/attempts.ts, src/main/checkpoint.ts, src/main/engine.ts, src/main/store.ts, evals/climb.ts]
 tests: yes; checkpoint tests run real git, climb tests run real commands in a scratch folder, and the climb eval's dry run uses the real sandbox
-live: 2026-12-02: the climb suite on quick and deep tiers and one reviewed turn; objective, protect, holdout, eval_audit, attempts and restore all used by real turns. Measured branches (`explore` with `measure`) and the step back: never
-reviewed: 2026-12-02
+live: 2026-12-02 observations predate the 2026-12-04 auto-loop changes; current behavior not verified live
+reviewed: 2026-12-04
 ---
 # Scored work
 
@@ -23,7 +23,7 @@ Code: src/main/attempts.ts (pure), src/main/checkpoint.ts, src/main/engine.ts (`
 - A run that crashed has no score. Tests: "the score is the last one printed, and a run that crashed has none", "a scoring command that crashes closes the attempt as failed with its signature, not as a score".
 - A checkpoint writes nothing into the folder or its repository. Test: "a snapshot writes nothing into the folder or its own repository".
 - A restore touches only files that differ, leaves ignored files alone, and can be undone. Tests: "a restore puts back changed files, brings back deleted ones and removes new ones", "ignored files are neither recorded nor touched by a restore".
-- A restore changes the user's files, so it asks unless the conversation was trusted, and never runs for the auto-loop. Test: "a restore asks when the conversation was never trusted, shows the files, and a decline changes nothing".
+- A restore changes the user's files, so it asks unless the conversation was trusted, including during auto-loop. Test: "a restore asks when the conversation was never trusted, shows the files, and a decline changes nothing".
 - The home folder and a folder too large to hash are refused, with the reason. Test: "the home folder, a folder outside it and an oversized folder are refused with the reason".
 - Scored work is offered only where commands run on the user's files. Test: "scored work is not offered in the isolated sandbox, where nothing persists between commands".
 - A claim of success is held to a command that ran after the last change. Tests: "success claimed after a change with nothing run since is sent back once, with what was missing", "a revision that runs nothing and repeats the claim is still held to the turn's commands".

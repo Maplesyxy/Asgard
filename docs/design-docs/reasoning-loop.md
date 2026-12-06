@@ -2,8 +2,8 @@
 description: ReAct check, capability switches, auto-loop, reviewer checks
 covers: [src/main/engine.ts, src/main/context.ts]
 tests: yes
-live: 2026-12-02: a high-stakes Claude turn that ran commands was reviewed, and the revision withdrew two unsupported figures; the done-gate sent one answer back on a real turn. Whether a reviewer-named command was run was not recorded. The step back: never
-reviewed: 2026-12-02
+live: 2026-12-02 observations predate the 2026-12-04 loop changes; current behavior not verified live
+reviewed: 2026-12-04
 ---
 # The reasoning loop and its checks
 
@@ -14,8 +14,8 @@ Code: src/main/engine.ts (`answer`, `run`, `loopHints`, `verify`), src/main/cont
 - An action that arrives with no thought after an observation is refused once per turn. Test: "an action with no thought behind it is not run".
 - The first action of a turn is exempt. Test: "the first action of a turn needs no prior observation".
 - A switch that is off removes its tools from the request. Test: "branching and meshing each gate their own tools".
-- The auto-loop stops when satisfied, at its limit, at its budget, on stop, and when the answer repeats. Tests: "the auto-loop stops at the iteration limit", "the auto-loop stops at the money ceiling", "the auto-loop stops when the answer stops changing".
-- An unreadable verdict stops the loop. Test: "an unreadable completeness verdict stops the loop rather than spinning it".
+- The auto-loop has no iteration, tool-round or spend limit of its own; the reviewer being satisfied or the user stopping it ends it. Tests: "the auto-loop has no turn limit: it runs until the reviewer is satisfied", "an answer that did not change does not end the auto-loop; the reviewer does", "the auto-loop is not stopped by the spend ceilings, and never asks to pass one".
+- An unreadable verdict is neither a yes nor a no: the review is asked again, and `LOOP_REVIEW_TRIES` in a row end the loop unsatisfied. Tests: "an unreadable completeness verdict is asked for again, and three in a row end the loop unsatisfied", "one unreadable verdict does not end the loop: the next review decides".
 - A reviewer's check may only look: nothing that writes, installs, deletes or reaches the network. Test: "only commands that look are accepted as reviewer checks".
 - A check that passes costs no revision, and one that fails buys exactly one. Tests: "a reviewer's check is run by the harness and a pass costs no revision", "a reviewer's check that fails buys exactly one revision".
 - An answer that claims success is held to the commands the turn ran: see the done-gate in [scored work](scored-work.md). Test: "success claimed after a change that was then checked passes with no extra call".
@@ -35,7 +35,9 @@ The tool loop follows ReAct (arXiv:2210.03629): language is part of the action s
 
 Deep research, branching and meshing are three separate switches, and `Engine.answer` gates the tool list on all three: deep research alone offers `delegate`, branching adds `explore` and `experiment`, meshing adds `council`. A switch that is off is not merely discouraged in the prompt — the tool is absent from the request, and calling it by name is refused with the reason. The switches only ever narrow.
 
-Auto-loop keeps going without being asked: after each answer an independent reviewer (`SATISFACTION`, on another vendor where one exists) decides whether the original request is met, and the gaps become the next turn, stamped `auto` so the transcript shows who wrote it. Five conditions stop it and each is checked before another turn starts — satisfied, `loopLimit`, `loopBudget`, the user pressing stop, and the answer repeating itself. An unreadable verdict stops the loop rather than spinning it, because the failure mode of guessing is an unbounded spend. The abort check sits _after_ the event announcing the next pass, since that announcement is the user's cue to stop.
+Auto-loop keeps going without being asked: after each answer an independent reviewer (`SATISFACTION`, on another vendor where one exists) decides whether the original request is met, and the gaps become the next turn, stamped `auto` so the transcript shows who wrote it. It has no configured iteration, tool-round, call-count, or spend cap. It stops when the reviewer confirms the request is met or the user cancels.
+
+An unreadable verdict, or a review call that fails, is not a verdict: the review is asked again without writing another answer, since nothing judged the last one. Three in a row (`LOOP_REVIEW_TRIES`) end the loop as not satisfied and say why. With every other ceiling gone that is the one case that has to end by itself: a reviewer that cannot answer can never be satisfied, and the loop would otherwise spend until someone noticed. The abort check sits _after_ the event announcing the next pass, since that announcement is the user's cue to stop.
 
 Do not add a path that skips these.
 
@@ -43,7 +45,7 @@ Do not add a path that skips these.
 
 On a high-stakes turn that ran commands, the reviewer is shown them (`commands`: each with its exit code and the end of its output) and may name up to three things the evidence does not show, each with one command that settles it. The harness runs those itself through `runCommand`, so every consent gate applies unchanged (folder trust, and the always-ask after a web read). A check that passes costs no model call; only one that fails buys the revision.
 
-`readOnlyCheck` decides what may run: it is an allow-shape, not a blocklist -- anything that writes, installs, deletes, changes git history, reaches the network, substitutes commands or pipes into a shell is refused and the claim is recorded as not verified. The reviewer is another model, possibly on another vendor, and its text is not the user's instruction. Checks are not offered on a turn that ran nothing, nor on an auto-loop turn.
+`readOnlyCheck` decides what may run: it is an allow-shape, not a blocklist -- anything that writes, installs, deletes, changes git history, reaches the network, substitutes commands or pipes into a shell is refused and the claim is recorded as not verified. The reviewer is another model, possibly on another vendor, and its text is not the user's instruction. Checks are offered on high-stakes turns that ran commands, including auto-loop turns; checks still use normal command-consent rules.
 
 ## History
 

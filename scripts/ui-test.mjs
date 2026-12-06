@@ -608,6 +608,51 @@ try {
     },
   );
   await check(
+    "a chat shows a spinner while it runs, a tick when it finishes unseen, and neither once opened",
+    async () => {
+      // Events as the engine sends them, for a chat that is not on screen.
+      const say = (event) =>
+        app.evaluate(({ BrowserWindow }, e) => {
+          for (const w of BrowserWindow.getAllWindows())
+            w.webContents.send("asgard:stream", e);
+        }, event);
+      await page.locator("button.new-chat").click();
+      const row = page.locator(".chat-row", { hasText: "UI test chat" });
+      await row.waitFor({ timeout: 4000 });
+      must((await row.locator(".chat-status").count()) === 0, "a mark at rest");
+      await say({ sessionId, type: "stage", stage: "Thinking" });
+      await row.locator(".spinner").waitFor({ timeout: 3000 });
+      must((await row.locator(".chat-done").count()) === 0, "a tick too early");
+      await shot(page, "7b-chat-running");
+      await say({ sessionId, type: "done" });
+      await row.locator(".chat-done").waitFor({ timeout: 3000 });
+      must((await row.locator(".spinner").count()) === 0, "still spinning");
+      await shot(page, "7c-chat-finished");
+      await row.locator(".chat-link").click();
+      await row
+        .locator(".chat-done")
+        .waitFor({ state: "detached", timeout: 3000 });
+      // Finishing while it is the chat on screen leaves no tick behind.
+      await say({ sessionId, type: "stage", stage: "Thinking" });
+      await row.locator(".spinner").waitFor({ timeout: 3000 });
+      await say({ sessionId, type: "done" });
+      await row
+        .locator(".spinner")
+        .waitFor({ state: "detached", timeout: 3000 });
+      must(
+        (await row.locator(".chat-done").count()) === 0,
+        "a tick on the open chat",
+      );
+      must(
+        (await page.locator(".live-turn, .live").count()) === 0 ||
+          !(await page.locator("body").innerText()).includes(
+            "Saving to memory",
+          ),
+        "a finished turn is still shown as live",
+      );
+    },
+  );
+  await check(
     "the memory browser opens on the tree and closes again",
     async () => {
       await page.locator(".rail-foot button", { hasText: "Memory" }).click();

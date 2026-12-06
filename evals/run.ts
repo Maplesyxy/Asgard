@@ -25,11 +25,18 @@ export interface Config {
   deepResearch?: boolean;
   highStakes?: boolean;
   settings?: Partial<Settings>;
+  /**
+   * Climb suite only: the deep tier plans in a first turn without changing
+   * a file, and the quick tier carries the plan out in a second turn of the
+   * same conversation.
+   */
+  plan?: boolean;
 }
 export const CONFIGS: Config[] = [
   { name: "quick", settings: { delegationLimit: 0 } },
   { name: "deep", deepResearch: true },
   { name: "deep+review", deepResearch: true, highStakes: true },
+  { name: "plan+exec", plan: true, settings: { delegationLimit: 0 } },
 ];
 const ajv = new Ajv({ allErrors: true, strict: false });
 const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;

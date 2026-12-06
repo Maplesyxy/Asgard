@@ -3478,36 +3478,38 @@ test("the auto-loop continues on gaps and marks the turns it writes", async () =
   assert.equal(s.messages[0].auto, undefined);
   store.close();
 });
-test("the auto-loop stops at the iteration limit", async () => {
-  const { store, engine, settings, requests } = fixture(
-    Array.from({ length: 12 }, (_, i) =>
+test("the auto-loop has no turn limit: it runs until the reviewer is satisfied", async () => {
+  const { store, engine, requests } = fixture([
+    ...Array.from({ length: 12 }, (_, i) =>
       i % 2
         ? { text: '{"satisfactory":false,"missing":["more"],"next":""}' }
         : { text: "answer " + i },
     ),
-  );
-  settings.save({ ...settings.get(), loopLimit: 2 }, {});
+    { text: "the last answer" },
+    { text: '{"satisfactory":true,"missing":[],"next":""}' },
+  ]);
   const events: any[] = [];
-  await engine.send(
+  const s = await engine.send(
     req(store.newSession("", false).id, { autoLoop: true }),
     (e) => {
       if (e.type === "loop") events.push(e);
     },
   );
-  // answer, check, answer — then the limit stops it. There is no final
-  // check, because nothing could be done with the verdict.
-  assert.equal(requests.length, 3);
-  assert.match(events.at(-1).reason, /limit of 2 turns/);
-  assert.equal(events.at(-1).satisfactory, false);
+  // Seven answers, seven checks: past the four turns the old limit allowed.
+  assert.equal(requests.length, 14);
+  assert.equal(s.messages.at(-1)!.content, "the last answer");
+  assert.match(events.at(-1).reason, /Satisfied after 7 turns/);
+  assert.equal(events.at(-1).limit, undefined);
   store.close();
 });
-test("the auto-loop stops when the answer stops changing", async () => {
+test("an answer that did not change does not end the auto-loop; the reviewer does", async () => {
   const { store, engine, requests } = fixture([
     { text: "the same answer" },
     { text: '{"satisfactory":false,"missing":["more"],"next":""}' },
     { text: "the same answer" },
     { text: '{"satisfactory":false,"missing":["more"],"next":""}' },
-    { text: "the same answer" },
+    { text: "a better answer" },
+    { text: '{"satisfactory":true,"missing":[],"next":""}' },
   ]);
   const events: any[] = [];
   await engine.send(
@@ -3516,24 +3518,27 @@ test("the auto-loop stops when the answer stops changing", async () => {
       if (e.type === "loop") events.push(e);
     },
   );
-  assert.match(events.at(-1).reason, /stopped changing/);
-  assert.ok(requests.length < 5, "it must not keep paying for the same answer");
+  assert.equal(requests.length, 6);
+  assert.equal(events.at(-1).satisfactory, true);
   store.close();
 });
-test("the auto-loop stops at the money ceiling", async () => {
-  const { store, engine, settings } = fixture(
-    Array.from({ length: 20 }, (_, i) =>
-      i % 2
-        ? { text: '{"satisfactory":false,"missing":["more"],"next":""}' }
-        : { text: "answer " + i },
+test("the auto-loop is not stopped by the spend ceilings, and never asks to pass one", async () => {
+  const { store, engine, settings, requests } = fixture(
+    Array.from({ length: 8 }, (_, i) =>
+      i === 7
+        ? { text: '{"satisfactory":true,"missing":[],"next":""}' }
+        : i % 2
+          ? { text: '{"satisfactory":false,"missing":["more"],"next":""}' }
+          : { text: "answer " + i },
     ),
   );
-  // Priced so a single answer already passes a very low ceiling.
+  // Priced so a single answer already passes every ceiling there is.
   settings.save(
     {
       ...settings.get(),
-      loopLimit: 10,
-      loopBudget: 0.0001,
+      spendPerTurn: 0.0001,
+      spendPerDay: 0.0001,
+      turnBudget: 0.0001,
       anthropicQuickPrice: {
         input: 100,
         cached: 0,
@@ -3543,6 +3548,11 @@ test("the auto-loop stops at the money ceiling", async () => {
     },
     {},
   );
+  const asked: ConsentRequest[] = [];
+  engine.approve = async (r) => {
+    asked.push(r);
+    return false;
+  };
   const events: any[] = [];
   await engine.send(
     req(store.newSession("", false).id, { autoLoop: true }),
@@ -3550,13 +3560,37 @@ test("the auto-loop stops at the money ceiling", async () => {
       if (e.type === "loop") events.push(e);
     },
   );
-  assert.match(events.at(-1).reason, /ceiling/);
+  assert.equal(requests.length, 8);
+  assert.equal(events.at(-1).satisfactory, true);
+  assert.equal(asked.length, 0, "a spend prompt would hold an unattended loop");
   store.close();
 });
-test("an unreadable completeness verdict stops the loop rather than spinning it", async () => {
+test("an unreadable completeness verdict is asked for again, and three in a row end the loop unsatisfied", async () => {
   const { store, engine, requests } = fixture([
     { text: "An answer." },
     { text: "not json" },
+    { text: "still not json" },
+    { text: "{}" },
+  ]);
+  const events: any[] = [];
+  const s = await engine.send(
+    req(store.newSession("", false).id, { autoLoop: true }),
+    (e) => {
+      if (e.type === "loop") events.push(e);
+    },
+  );
+  // One answer and three reviews. No second answer: nothing judged the first.
+  assert.equal(requests.length, 4);
+  assert.equal(s.messages.length, 2);
+  assert.equal(events.at(-1).satisfactory, false);
+  assert.match(events.at(-1).reason, /could not be read 3 times/);
+  store.close();
+});
+test("one unreadable verdict does not end the loop: the next review decides", async () => {
+  const { store, engine, requests } = fixture([
+    { text: "An answer." },
+    { text: "not json" },
+    { text: '{"satisfactory":true,"missing":[],"next":""}' },
   ]);
   const events: any[] = [];
   await engine.send(
@@ -3565,7 +3599,7 @@ test("an unreadable completeness verdict stops the loop rather than spinning it"
       if (e.type === "loop") events.push(e);
     },
   );
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   assert.equal(events.at(-1).satisfactory, true);
   store.close();
 });
@@ -5451,25 +5485,6 @@ test("a reported gap about running commands is a setting, not a gap, while execu
   assert.equal(settingGap("Cannot run shell commands", true), null);
   store.close();
 });
-test("an auto-loop that runs out of turns with items still missing becomes a gap; one the user stopped does not", async () => {
-  const { store, engine, settings } = fixture(
-    Array.from({ length: 12 }, (_, i) =>
-      i % 2
-        ? {
-            text: '{"satisfactory":false,"missing":["a working chart image"],"next":""}',
-          }
-        : { text: "answer " + i },
-    ),
-  );
-  settings.save({ ...settings.get(), loopLimit: 2 }, {});
-  await engine.send(req(store.newSession("", false).id, { autoLoop: true }));
-  const gaps = store.gaps("open");
-  assert.equal(gaps.length, 1);
-  assert.equal(gaps[0].kind, "unsatisfied");
-  assert.match(gaps[0].title, /a working chart image/);
-  assert.match(gaps[0].detail, /limit of 2 turns/);
-  store.close();
-});
 test("the model is offered report_gap on every turn, and it is never a subagent tool", async () => {
   const { store, engine, requests } = fixture([{ text: "ok" }]);
   await engine.send(req(store.newSession("", false).id));
@@ -6223,36 +6238,6 @@ test("the allowlist never covers a command that follows a web page", async () =>
   assert.equal(asked[0].kind, "run-after-web");
   assert.match(asked[0].detail, /allowlist does not cover/);
   assert.equal((out.result as { refused: boolean }).refused, true);
-  store.close();
-});
-test("the auto-loop cannot run commands against the user's files", async () => {
-  const asked: ConsentRequest[] = [];
-  const { store, engine, settings } = fixture();
-  settings.save(
-    {
-      ...settings.get(),
-      execution: true,
-      workspaceDir: "/Users/test/project",
-      executionScope: "home",
-    },
-    {},
-  );
-  engine.approve = async (r) => {
-    asked.push(r);
-    return true;
-  };
-  const s = store.newSession("", false);
-  const out = await engine.runCommand(
-    s,
-    { command: "rm -rf build" },
-    false,
-    undefined,
-    true,
-  );
-  // Refused outright: an approval prompt with nobody watching is not consent.
-  assert.equal((out.result as { refused: boolean }).refused, true);
-  assert.match((out.result as { reason: string }).reason, /nobody/);
-  assert.equal(asked.length, 0, "it must not even ask");
   store.close();
 });
 test("the run tool's description matches the reach it actually has", () => {
@@ -7277,7 +7262,7 @@ test("the skill graph runs its own tools through the runner in home scope, with 
   await assert.rejects(() => failing.query("x"), /exited 1[\s\S]*fastembed/);
   rmSync(dir, { recursive: true, force: true });
 });
-test("skill_graph is offered only when the graph exists; querying is free, adding and curating ask, and the auto-loop gets neither", async () => {
+test("skill_graph is offered only when the graph exists; querying is free, adding and curating ask", async () => {
   const dir = fakeGraph();
   const asked: ConsentRequest[] = [];
   const specs: { command: string }[] = [];
@@ -7357,15 +7342,6 @@ test("skill_graph is offered only when the graph exists; querying is free, addin
   assert.equal(kept.refused, true);
   const db = JSON.parse(readFileSync(join(dir, "data/repos.json"), "utf8"));
   assert.equal(db.repos[0].verdict, "hold");
-  // The auto-loop may query but never add or curate.
-  const auto = await engine.skillGraphTool(
-    s,
-    { action: "add_repo", repo: "octo/cat" },
-    undefined,
-    true,
-  );
-  assert.equal(auto.refused, true);
-  assert.equal(asked.length, 3, "an unattended loop has nobody to ask");
   // Without a usable folder the tool is not offered at all.
   settings.save({ ...settings.get(), skillGraphDir: join(dir, "missing") }, {});
   engine.skillGraph = new SkillGraph(

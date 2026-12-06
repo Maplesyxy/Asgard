@@ -6,6 +6,44 @@ What Asgard changed in itself, and why. Newest first. Written by the improver wh
 
 
 
+
+
+
+
+## 2026-12-05 · Rolled back: Cannot send push notifications or integrate with the user's OS from Asgard
+
+Taken back out: it did not build (npm run build exited 2: 
+> asgard@2026.12.1 build
+> tsc --noEmit && node scripts/build.mjs && vite build
+
+src/renderer/main.tsx(1734,5): error TS1472: 'catch' or 'finally' expected.
+).
+
+## 2026-12-05 · Cannot send push notifications or integrate with the user's OS from Asgard
+
+Added a `notify` tool so Astro can show a desktop notification when asked: one short line under a fixed title, max 3 per turn, a fixed line instead of the model's text on turns handling private memory, and not offered when headless. It is described to the model as a notification only, not general OS integration. Required checks do not pass, but only because the baseline snapshot is already broken (a syntax error in src/renderer/main.tsx and 9 failing auto-loop/docs tests from in-flight work), which I left untouched.
+
+Files: docs/design-docs/execution-and-web.md, docs/design-docs/index.md, src/main/engine.ts, src/main/index.ts, tests/core.test.ts
+Checks: typecheck: FAIL; tests: FAIL
+Why: model reported gap, seen 1 time.
+
+## 2026-12-05 · Rolled back: Cannot send push notifications to user's device or run a persistent background scheduler
+
+Taken back out: it did not build (npm run build exited 2: 
+> asgard@2026.12.1 build
+> tsc --noEmit && node scripts/build.mjs && vite build
+
+src/renderer/main.tsx(1734,5): error TS1472: 'catch' or 'finally' expected.
+).
+
+## 2026-12-05 · Cannot send push notifications to user's device or run a persistent background scheduler
+
+Added a `remind` tool so Astro can set, list and cancel local reminders: a line of text stored in SQLite and shown once as a notification on this Mac, including after a restart if it came due while Asgard was closed. Nothing runs at the due time and nothing leaves the machine; phone push and recurring schedules remain unsupported, and the tool tells the model to say so. Reminders are readable only from the conversation that set them. The required checks do not pass, but only because the baseline snapshot was already broken (9 failing tests and a renderer syntax error from an in-flight auto-loop change); this change adds no failures.
+
+Files: ARCHITECTURE.md, docs/design-docs/execution-and-web.md, docs/design-docs/index.md, src/main/engine.ts, src/main/index.ts, src/main/store.ts, tests/core.test.ts
+Checks: typecheck: FAIL; tests: FAIL
+Why: model reported gap, seen 1 time.
+
 ## 2026-12-02 · Unclear/unspecified recurring bug when assistant "appears" - no diagnostic tool available
 
 Added a read-only `diagnostics` tool so Astro can see its own recent failed model calls (time, provider, model, purpose and the already-redacted provider error reason) instead of guessing when asked why Asgard misbehaves. The result also states the boundary plainly: source and log files are not readable from a chat, and unexplained cases go to report_gap for the improver. It reads only the existing call log, takes no arguments, writes nothing new to disk and is never a subagent tool.

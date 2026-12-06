@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import Ajv from "ajv";
 import { z } from "zod";
 import {
@@ -665,6 +666,8 @@ const RUN_ISOLATED =
   "Run a shell command in a disposable sandbox and get back its real exit code, stdout and stderr. The sandbox has no network, cannot read or write anything outside its own workspace, and carries none of your credentials; it starts empty each time, so write the files you need with `files` and run them.";
 const RUN_WORKSPACE =
   "Run a shell command in the user's working directory and get back its real exit code, stdout and stderr. You can read and write their files here, so behave accordingly: look before you change anything, prefer the narrowest command that answers the question, and never run something destructive to find out what it does. Keys, browser data, messages and shell startup files are blocked by the sandbox, but everything else in their home directory is reachable and real. The PATH is the user's own, so the tools their terminal can find, you can find. Each command is put to the user with its purpose, unless they chose to stop being asked for this conversation; a command that follows a web page is put to them separately, with the same choice. /tmp is not writable from here: keep temporary files in the working directory, or pass them with `files`. Commands cannot read stdin, so an interactive login or prompt will not complete here: say so and let the user run it.";
+const RUN_FULL =
+  "Run a shell command from the user's chosen working directory and get back its real exit code, stdout and stderr. Full-disk scope can read and write paths the app and macOS allow. Credentials, browser data, Mail, Messages and shell startup persistence files remain blocked; macOS privacy controls may still deny protected locations. Look before changing files, and never run destructive commands to find out what they do. Each command is put to the user with its purpose unless they chose to stop being asked for this conversation. A command that follows a web page is put to them separately. Commands cannot read stdin, so interactive logins and prompts will not complete here.";
 const RUN_NETWORK = " The network is available.";
 const RUN_OFFLINE = " There is no network.";
 const RUN_WHY =
@@ -675,15 +678,17 @@ const RUN_WHY =
  * happens; the same model told it is in the user's project will not.
  */
 export function runTool(
-  scope: "isolated" | "home",
+  scope: Settings["executionScope"],
   network = false,
 ): ToolDefinition {
   return {
     ...RUN,
     description:
-      (scope === "home"
-        ? RUN_WORKSPACE + (network ? RUN_NETWORK : RUN_OFFLINE)
-        : RUN_ISOLATED) + RUN_WHY,
+      (scope === "full"
+        ? RUN_FULL + (network ? RUN_NETWORK : RUN_OFFLINE)
+        : scope === "home"
+          ? RUN_WORKSPACE + (network ? RUN_NETWORK : RUN_OFFLINE)
+          : RUN_ISOLATED) + RUN_WHY,
   };
 }
 export const RUN: ToolDefinition = {
@@ -885,7 +890,6 @@ export const STEP_BACK = "Proceed on that basis. Tools are available again.";
 interface ClimbTurn {
   webRead: () => boolean;
   emit?: Emit;
-  auto: boolean;
   messages: WireMessage[];
   /** First message of the open attempt's rounds in `messages`. */
   state: { openFrom: number };
@@ -1355,10 +1359,45 @@ export function verify(text: string, checks: Checks) {
   }
   return issues;
 }
+/** Unreadable completeness reviews in a row before an auto-loop gives up. */
+export const LOOP_REVIEW_TRIES = 3;
+interface TurnContext {
+  sessionId: string;
+  controller: AbortController;
+  turnSpend: number;
+  allowance: number;
+  reserved: number;
+  unbounded: boolean;
+  autoLoop: boolean;
+}
+
 export class Engine {
-  busy = false;
-  /** Set while a request is in flight so the user can stop it. */
-  private controller: AbortController | null = null;
+  private readonly turnContext = new AsyncLocalStorage<TurnContext>();
+  private readonly activeTurns = new Map<string, TurnContext>();
+  private exclusiveBusy = false;
+  private fallbackController: AbortController | null = null;
+  private readonly fallbackSpendState = {
+    turnSpend: 0,
+    allowance: 0,
+    reserved: 0,
+    unbounded: false,
+    autoLoop: false,
+  };
+  get busy() {
+    return this.exclusiveBusy || this.activeTurns.size > 0;
+  }
+  private get currentTurn() {
+    return this.turnContext.getStore();
+  }
+  /** Turn-local state follows async work, including parallel provider calls. */
+  private get controller() {
+    return this.currentTurn?.controller ?? this.fallbackController;
+  }
+  private set controller(value: AbortController | null) {
+    if (this.currentTurn) {
+      if (value) this.currentTurn.controller = value;
+    } else this.fallbackController = value;
+  }
   /*
    * There was a retrieval-reuse map here: which summaries each session had
    * already been sent, so they were not re-sent every turn. It rested on
@@ -1435,8 +1474,13 @@ export class Engine {
     if (c === "always") onAlways();
     return !!c;
   }
-  private static trustKey(id: string, folder: string, network: boolean) {
-    return `${id}\u0000${folder}\u0000${network ? "net" : "nonet"}`;
+  private static trustKey(
+    id: string,
+    folder: string,
+    network: boolean,
+    scope: Settings["executionScope"] = "home",
+  ) {
+    return `${id}\u0000${folder}\u0000${scope}\u0000${network ? "net" : "nonet"}`;
   }
   private noteSource(s: Session, sources: Source[], src: Source) {
     sources.push({ url: src.url, title: src.title, digest: src.digest });
@@ -1530,8 +1574,18 @@ export class Engine {
     return out;
   }
   /** Spend on the turn in flight, and the ceiling it has been cleared to. */
-  private turnSpend = 0;
-  private allowance = 0;
+  private get turnSpend() {
+    return (this.currentTurn ?? this.fallbackSpendState).turnSpend;
+  }
+  private set turnSpend(value: number) {
+    (this.currentTurn ?? this.fallbackSpendState).turnSpend = value;
+  }
+  private get allowance() {
+    return (this.currentTurn ?? this.fallbackSpendState).allowance;
+  }
+  private set allowance(value: number) {
+    (this.currentTurn ?? this.fallbackSpendState).allowance = value;
+  }
   /**
    * Spend committed to calls that are in flight but have not reported yet.
    *
@@ -1540,7 +1594,12 @@ export class Engine {
    * out to eight delegates in one `Promise.all` had all eight pass the same
    * check against the same stale total before any of them had cost anything.
    */
-  private reserved = 0;
+  private get reserved() {
+    return (this.currentTurn ?? this.fallbackSpendState).reserved;
+  }
+  private set reserved(value: number) {
+    (this.currentTurn ?? this.fallbackSpendState).reserved = value;
+  }
   /**
    * Providers called this session whose price table is all zeros, so their
    * spend is real but unmetered. Read by Settings to say which ceilings do
@@ -1574,6 +1633,8 @@ export class Engine {
    * removing the ceiling, so a long turn asks again instead of drifting.
    */
   private async withinBudget(req: ModelRequest) {
+    if (this.currentTurn?.unbounded) return 0;
+    if (req.provider === "pool") return 0;
     const set = this.settings.get();
     const price = priceFor(req.provider, set, req.tier ?? "deep");
     // An unpriced provider is not a free one. The ChatGPT, Gemini and
@@ -1608,7 +1669,11 @@ export class Engine {
     // what this call could cost.
     const day = set.spendPerDay;
     if (day > 0) {
-      const today = this.store.spentToday() + this.turnSpend + this.reserved;
+      const held = [...this.activeTurns.values()].reduce(
+        (sum, turn) => sum + turn.reserved,
+        0,
+      );
+      const today = this.store.spentToday() + held;
       if (today >= day) {
         const allowed = await this.approve({
           kind: "spend-day",
@@ -1654,12 +1719,14 @@ export class Engine {
     this.allowance += limit;
     return est;
   }
-  /** Abort the request in flight, if any. Safe to call when idle. */
-  cancel() {
-    this.controller?.abort();
-    // Aborting the provider request left sandbox children running: stop
-    // during a long command used to return control while the command carried
-    // on against the user's files until its own timeout.
+  /** Abort one chat, or all work when the app is closing. */
+  cancel(sessionId?: string) {
+    if (sessionId) {
+      this.activeTurns.get(sessionId)?.controller.abort();
+      return;
+    }
+    for (const turn of this.activeTurns.values()) turn.controller.abort();
+    this.fallbackController?.abort();
     this.executor.killAll();
   }
   async exclusive<T>(fn: () => Promise<T>) {
@@ -1667,11 +1734,11 @@ export class Engine {
       throw new Error(
         "Astro is busy. Wait for the current operation to finish.",
       );
-    this.busy = true;
+    this.exclusiveBusy = true;
     try {
       return await fn();
     } finally {
-      this.busy = false;
+      this.exclusiveBusy = false;
     }
   }
   context(s: Session, query: string): ContextEntry[] {
@@ -2098,7 +2165,7 @@ export class Engine {
    * true when the gap is new or has just been reopened, which is when a run
    * is worth scheduling.
    */
-  onGap?: (gap: Gap, fresh: boolean) => void;
+  onGap?: (gap: Gap, fresh: boolean, autoLoop: boolean) => void;
   /**
    * Somewhere to send a notification. Main sets it when there is a window;
    * unset (headless, tests) nothing is sent and the `notify` tool is absent.
@@ -2145,7 +2212,7 @@ export class Engine {
       fingerprint,
     });
     try {
-      this.onGap?.(gap, fresh);
+      this.onGap?.(gap, fresh, this.currentTurn?.autoLoop ?? false);
     } catch {
       /* the ledger entry stands whatever the listener does */
     }
@@ -2515,12 +2582,6 @@ export class Engine {
     emit?: Emit,
     branching = true,
     meshing = true,
-    /**
-     * True when the auto-loop composed this turn rather than the user. Only
-     * execution cares: an approval prompt with nobody at the keyboard is not
-     * an approval.
-     */
-    auto = false,
   ) {
     let totalTokens = 0,
       totalCost = 0,
@@ -2559,7 +2620,11 @@ export class Engine {
     // never appended to `messages`, so it is never replayed to a provider.
     const thoughts: string[] = [];
     this.turnThoughts.set(s.id, thoughts);
-    const rounds = this.settings.get().toolRounds;
+    // Zero means unbounded for an auto-loop turn. The loop remains cancellable;
+    // its independent review decides when to stop.
+    const rounds = this.currentTurn?.unbounded
+      ? 0
+      : this.settings.get().toolRounds;
     // Set when the turn's spend ceiling is reached: the next call offers no
     // tools and carries a reminder, so the model answers from what it has.
     let finalize = false;
@@ -2588,7 +2653,6 @@ export class Engine {
     const climb: ClimbTurn = {
       webRead: () => webRead,
       emit,
-      auto,
       messages,
       state: { openFrom: messages.length },
       ran: (run) => gate.push(run),
@@ -2605,7 +2669,7 @@ export class Engine {
       repeats: hintsGiven,
       raised,
     });
-    for (let turn = 0; turn < rounds; turn++) {
+    for (let turn = 0; rounds === 0 || turn < rounds; turn++) {
       const set = this.settings.get();
       if (finalize) {
         const note = `<system-reminder>The spend ceiling for this turn ($${set.turnBudget.toFixed(2)}) is reached. No further tool calls will run; answer now from what you have, and say what is still unverified.</system-reminder>`;
@@ -2631,7 +2695,7 @@ export class Engine {
       const canClimb =
         set.execution &&
         this.executor.available() &&
-        set.executionScope === "home";
+        set.executionScope !== "isolated";
       // Three capability groups the user turns on separately: deep research
       // gives subagents, branching gives the tree-shaped tools, and meshing
       // lets the models argue with each other.
@@ -2735,6 +2799,7 @@ export class Engine {
       used = turn + 1;
       if (r.reasoning) thoughts.push(r.reasoning);
       if (
+        !this.currentTurn?.unbounded &&
         set.turnBudget > 0 &&
         totalCost >= set.turnBudget &&
         r.toolCalls.length
@@ -3070,7 +3135,7 @@ export class Engine {
                 "Sandboxed execution is switched off in Settings.",
               );
             const before = lastTree ?? this.treeNow();
-            const ran = await this.runCommand(s, tc.input, webRead, emit, auto);
+            const ran = await this.runCommand(s, tc.input, webRead, emit);
             if ("exitCode" in ran.result) {
               const command = String(
                 (tc.input as { command?: unknown })?.command ?? "",
@@ -3104,7 +3169,7 @@ export class Engine {
             };
           }
           if (tc.name === SKILL_GRAPH.name) {
-            const done = await this.skillGraphTool(s, tc.input, emit, auto);
+            const done = await this.skillGraphTool(s, tc.input, emit);
             return {
               id: tc.id,
               content: await this.compress(s, "skill_graph", done),
@@ -4026,17 +4091,6 @@ export class Engine {
       throw new Error(
         `Attempt #${open.n} is open. Score or abandon it before branching.`,
       );
-    if (t.auto)
-      return {
-        result: {
-          refused: true,
-          reason:
-            "The auto-loop cannot build branches in your files: it rewrites them, and an unattended loop has nobody to ask.",
-        },
-        tokens: 0,
-        cost: 0,
-        count: 0,
-      };
     const folder = realpathSync(this.workFolder());
     const base = bestOf(o.direction, this.store.attempts(s.id));
     if (!base?.end_tree)
@@ -4067,6 +4121,7 @@ export class Engine {
       s.id,
       this.workFolder(),
       set.commandNetwork,
+      set.executionScope,
     );
     if (!this.trusted.has(trustKey)) {
       const allowed = await this.approve({
@@ -4468,7 +4523,10 @@ export class Engine {
           type: "tool",
           name: "probe: " + a.probe.command.slice(0, 60),
         });
-        const r = await this.executor.run(a.probe);
+        const r = await this.executor.run({
+          ...a.probe,
+          signal: this.controller?.signal,
+        });
         const where = this.sidechain(
           s,
           "run",
@@ -4842,7 +4900,6 @@ export class Engine {
       },
       t.webRead(),
       t.emit,
-      t.auto,
     );
     if (!ran.raw || !("exitCode" in ran.result))
       return {
@@ -4907,7 +4964,6 @@ export class Engine {
       },
       t.webRead(),
       t.emit,
-      t.auto,
     );
     if (!ran.raw || !("exitCode" in ran.result)) return null;
     return parseScore(
@@ -5086,12 +5142,6 @@ export class Engine {
     if (!o) throw new Error("There is no objective to attack. Set one first.");
     if (this.store.openAttempt(s.id))
       throw new Error("Close the open attempt before attacking the eval.");
-    if (t.auto)
-      return {
-        refused: true,
-        reason:
-          "The auto-loop cannot attack the eval: it rewrites your files, and an unattended loop has nobody to ask.",
-      };
     const folder = realpathSync(this.workFolder());
     const base = this.store.attempts(s.id).find((x) => x.n === 0);
     if (!base || base.score === null)
@@ -5135,6 +5185,7 @@ export class Engine {
       s.id,
       this.workFolder(),
       set.commandNetwork,
+      set.executionScope,
     );
     if (!this.trusted.has(trustKey)) {
       const allowed = await this.approve({
@@ -5306,14 +5357,13 @@ export class Engine {
         throw new Error(
           `Attempt #${target.n} has no checkpoint (the folder could not be recorded when it closed).`,
         );
-      if (t.auto)
-        return {
-          refused: true,
-          reason:
-            "The auto-loop cannot put your files back: it changes them, and an unattended loop has nobody to ask.",
-        };
       const set = this.settings.get();
-      const trustKey = Engine.trustKey(s.id, folder, set.commandNetwork);
+      const trustKey = Engine.trustKey(
+        s.id,
+        folder,
+        set.commandNetwork,
+        set.executionScope,
+      );
       const afterWeb = t.webRead() && !this.webRunTrusted.has(s.id);
       if (!this.trusted.has(trustKey) || afterWeb) {
         const now = this.checkpoints.snapshot(folder);
@@ -5450,13 +5500,7 @@ export class Engine {
       record: this.ledger(s),
     };
   }
-  async runCommand(
-    s: Session,
-    input: unknown,
-    webRead: boolean,
-    emit?: Emit,
-    auto = false,
-  ) {
+  async runCommand(s: Session, input: unknown, webRead: boolean, emit?: Emit) {
     const a = z
       .object({
         command: z.string().trim().min(1).max(20000),
@@ -5468,26 +5512,15 @@ export class Engine {
       .parse(input);
     const set = this.settings.get();
     const scope = set.executionScope;
-    // Blank means the home folder itself; the executor re-checks that the
-    // path really is inside it, so a stray value cannot widen the grant.
+    // Blank means home, even in full scope; the model never chooses this path.
     const workspace = set.workspaceDir.trim() || homedir();
-    // An auto-loop runs turns with nobody watching, which is exactly the
-    // condition under which an approval prompt is not an approval. Isolated
-    // commands stay available there because their blast radius is a temp
-    // directory; commands that can touch the user's files do not.
-    if (scope === "home" && auto)
-      return {
-        result: {
-          refused: true,
-          reason:
-            "The auto-loop cannot run commands against your files: approving a command needs someone at the keyboard, and an unattended loop has nobody. Isolated commands still work. Stop the loop and ask again if this needs to run.",
-        },
-      };
-    const network = scope === "home" && set.commandNetwork;
+    const network = scope !== "isolated" && set.commandNetwork;
     const reach =
-      scope === "home"
-        ? `Commands run in ${workspace} and can read and write your files. Keys, browser data, messages and shell startup files stay blocked by the sandbox${network ? ", and the network is available" : ", and there is no network"}.`
-        : "It runs in a sandbox with no network and no access to your files or keys.";
+      scope === "full"
+        ? `Commands run in ${workspace} and can read and write across the disk, subject to macOS privacy permissions. Credentials, browser data, Mail, Messages and shell startup persistence files remain blocked by the sandbox${network ? ", and the network is available" : ", and there is no network"}.`
+        : scope === "home"
+          ? `Commands run in ${workspace} and can read and write your files. Keys, browser data, messages and shell startup files stay blocked by the sandbox${network ? ", and the network is available" : ", and there is no network"}.`
+          : "It runs in a sandbox with no network and no access to your files or keys.";
     const allowlisted = Engine.preapproved(a.command, set.allowedCommands);
     // Every command on the user's files is put to the user, the way a coding
     // agent asks: what will run, where, and what it is for. "Always" is the
@@ -5495,8 +5528,8 @@ export class Engine {
     // first yes. The allowlist still passes without asking (it is the
     // user's own list), and the web pairing below is never skipped by
     // either.
-    const trustKey = Engine.trustKey(s.id, workspace, network);
-    if (scope === "home" && !this.trusted.has(trustKey) && !allowlisted) {
+    const trustKey = Engine.trustKey(s.id, workspace, network, scope);
+    if (scope !== "isolated" && !this.trusted.has(trustKey) && !allowlisted) {
       const purpose =
         a.purpose?.trim() || "(no purpose was given for this command)";
       const allowed = await this.approve({
@@ -5552,7 +5585,8 @@ export class Engine {
       scope,
       network,
       path: set.commandPath,
-      ...(scope === "home" ? { cwd: workspace } : {}),
+      ...(scope !== "isolated" ? { cwd: workspace } : {}),
+      signal: this.controller?.signal,
     });
     const path = this.sidechain(
       s,
@@ -5584,14 +5618,13 @@ export class Engine {
    * The skill graph's four actions. Querying is local and free. Adding and
    * curating go through `approve`: the user asked to be asked every time a
    * repository or site is added, and a verdict of pass is what makes an
-   * entry recommendable, so that is asked too. The auto-loop gets neither,
-   * for the reason commands on the user's files are refused there.
+   * entry recommendable, so that is asked too. Auto-loop writes use the same
+   * consent prompts as other turns.
    */
   async skillGraphTool(
     s: Session,
     input: unknown,
     emit?: Emit,
-    auto = false,
   ): Promise<Record<string, unknown>> {
     const a = z
       .object({
@@ -5622,12 +5655,6 @@ export class Engine {
           : "Nothing close enough. Build from first principles and say the graph had nothing for this.",
       };
     }
-    if (auto)
-      return {
-        refused: true,
-        reason:
-          "The auto-loop cannot change the skill graph: adding and curating ask the user, and an unattended loop has nobody to ask.",
-      };
     if (a.action === "add_repo") {
       const repo = SkillGraph.repoName(a.repo ?? "");
       const allowed = await this.approve({
@@ -6491,13 +6518,25 @@ export class Engine {
     return issues;
   }
   async send(req: SendRequest, emit?: Emit) {
-    return this.exclusive(async () => {
-      this.controller = new AbortController();
-      this.turnSpend = 0;
-      this.reserved = 0;
-      this.allowance = this.settings.get().spendPerTurn;
-      await this.withinDailyBudget();
-      try {
+    if (this.exclusiveBusy)
+      throw new Error(
+        "Astro is busy. Wait for the current operation to finish.",
+      );
+    if (this.activeTurns.has(req.sessionId))
+      throw new Error("This chat is already running a turn.");
+    const turn: TurnContext = {
+      sessionId: req.sessionId,
+      controller: new AbortController(),
+      turnSpend: 0,
+      allowance: this.settings.get().spendPerTurn,
+      reserved: 0,
+      unbounded: !!(req.autoLoop || req.auto),
+      autoLoop: !!req.autoLoop,
+    };
+    this.activeTurns.set(req.sessionId, turn);
+    try {
+      return await this.turnContext.run(turn, async () => {
+        await this.withinDailyBudget();
         const first = await this.run(req, emit);
         const done = req.autoLoop ? await this.loop(req, first, emit) : first;
         // Once per request, when the whole of it is finished: an auto-loop
@@ -6512,20 +6551,25 @@ export class Engine {
             session: done.id,
           });
         return done;
-      } finally {
-        this.controller = null;
-        emit?.({ sessionId: req.sessionId, type: "done" });
-      }
-    });
+      });
+    } finally {
+      this.activeTurns.delete(req.sessionId);
+      emit?.({ sessionId: req.sessionId, type: "done" });
+    }
   }
   /**
    * The daily ceiling, checked once before a turn starts. Spend is summed
    * from the call log, so it survives restarts and counts every tier.
    */
   private async withinDailyBudget() {
+    if (this.currentTurn?.unbounded) return;
     const limit = this.settings.get().spendPerDay;
     if (limit <= 0) return;
-    const spent = this.store.spentToday();
+    const held = [...this.activeTurns.values()].reduce(
+      (sum, turn) => sum + turn.reserved,
+      0,
+    );
+    const spent = this.store.spentToday() + held;
     if (spent < limit) return;
     const allowed = await this.approve({
       kind: "spend-day",
@@ -6547,61 +6591,57 @@ export class Engine {
    * exists, so it is not the author marking its own work -- decides whether the
    * original request has been satisfied. What is missing becomes the next turn.
    *
-   * Five things stop it, and every one of them is checked before another turn
-   * is started: the reviewer is satisfied, the iteration limit, the money
-   * ceiling, the user pressing stop, and the answer repeating itself. An
-   * unattended loop with no stopping condition is a way to spend a lot of
-   * money on nothing, so these are not optional and the reason is reported.
+   * Reviewer satisfaction or the user's cancellation stops it, and so does a
+   * review that cannot be read LOOP_REVIEW_TRIES times running. Tool, turn,
+   * daily and loop spend ceilings do not apply inside this explicit run.
    */
   private async loop(req: SendRequest, first: Session, emit?: Emit) {
-    const set = this.settings.get();
-    const cost = (session: Session) => session.messages.at(-1)?.meta?.cost ?? 0;
     let saved = first,
-      spent = cost(first),
       previous = saved.messages.at(-1)?.content ?? "",
       iteration = 1;
-    let lastMissing: string[] = [];
     const stop = (reason: string, satisfactory: boolean) => {
-      // Running out of turns with concrete items still missing is a gap in
-      // what Asgard can do, not a one-off; the ledger decides if it repeats.
-      if (!satisfactory && lastMissing.length && !/You stopped it/.test(reason))
-        this.recordGap(
-          saved,
-          "unsatisfied",
-          `Auto-loop could not finish: ${lastMissing[0].slice(0, 120)}`,
-          `Request: ${req.text.slice(0, 1500)}\nStopped: ${reason}\nStill missing: ${lastMissing.join("; ").slice(0, 2000)}`,
-        );
       emit?.({
         sessionId: req.sessionId,
         type: "loop",
         iteration,
-        limit: set.loopLimit,
         satisfactory,
         reason,
       });
       return saved;
     };
-    while (iteration < set.loopLimit) {
+    // A review that cannot be read is asked again, not turned into another
+    // answer: the answer was never judged. One that fails this many times
+    // running is a reviewer that will never be satisfied, and with no other
+    // ceiling on this loop that is the one case that has to end by itself.
+    let unread = 0;
+    while (true) {
       if (this.controller?.signal.aborted)
         return stop("You stopped it.", false);
-      const verdict = await this.satisfied(saved, req.text, previous);
-      spent += verdict.cost;
-      lastMissing = verdict.missing ?? [];
+      let verdict: Awaited<ReturnType<typeof this.satisfied>> = null;
+      try {
+        verdict = await this.satisfied(saved, req.text, previous, req.route);
+      } catch {
+        if (this.controller?.signal.aborted)
+          return stop("You stopped it.", false);
+      }
+      if (!verdict) {
+        if (++unread >= LOOP_REVIEW_TRIES)
+          return stop(
+            `The independent review could not be read ${LOOP_REVIEW_TRIES} times in a row, so nothing can say this is finished.`,
+            false,
+          );
+        continue;
+      }
+      unread = 0;
       if (verdict.satisfactory)
         return stop(
           `Satisfied after ${iteration} turn${iteration === 1 ? "" : "s"}.`,
           true,
         );
-      if (set.loopBudget > 0 && spent >= set.loopBudget)
-        return stop(
-          `Stopped at the $${set.loopBudget.toFixed(2)} ceiling after ${iteration} turns.`,
-          false,
-        );
       emit?.({
         sessionId: req.sessionId,
         type: "loop",
         iteration: iteration + 1,
-        limit: set.loopLimit,
         satisfactory: false,
         reason: verdict.missing.join("; ") || "Continuing.",
       });
@@ -6624,22 +6664,24 @@ export class Engine {
         },
         emit,
       );
-      spent += cost(saved);
       const latest = saved.messages.at(-1)?.content ?? "";
-      if (latest.trim() === previous.trim())
-        return stop("The answer stopped changing.", false);
       previous = latest;
       iteration++;
     }
-    return stop(`Reached the limit of ${set.loopLimit} turns.`, false);
   }
   /**
    * Has the original request actually been met? Judged in a fresh context by a
    * reviewer that never saw the orchestrator's reasoning, because the model
    * that wrote an answer is the worst judge of whether it is finished.
    */
-  private async satisfied(s: Session, request: string, answer: string) {
-    const verifier = this.pickVerifier(s, "claude");
+  private async satisfied(
+    s: Session,
+    request: string,
+    answer: string,
+    route?: Provider | "auto",
+  ) {
+    const freePool = route === "pool" && !s.private;
+    const verifier = freePool ? null : this.pickVerifier(s, "claude");
     const r = await this.call(
       s,
       verifier
@@ -6655,7 +6697,7 @@ export class Engine {
             purpose: "loop-check",
           }
         : {
-            provider: "claude",
+            provider: freePool ? "pool" : "claude",
             tier: "quick",
             system: SATISFACTION,
             messages: [
@@ -6669,17 +6711,13 @@ export class Engine {
     try {
       const verdict = satisfaction.parse(parseJSON(r.text));
       this.result(r.logId, verdict.satisfactory ? "satisfied" : "continuing");
-      return { ...verdict, cost: r.cost };
+      return verdict;
     } catch {
-      // An unreadable verdict stops the loop rather than spinning it: the
-      // failure mode of guessing here is an unbounded spend.
+      // Not a verdict either way. Reading it as "satisfied" ended loops that
+      // were not done; reading it as "not satisfied" wrote a new answer to a
+      // complaint nobody made. The loop asks again.
       this.result(r.logId, "schema failed");
-      return {
-        satisfactory: true,
-        missing: [],
-        next: "",
-        cost: r.cost,
-      };
+      return null;
     }
   }
   private async run(req: SendRequest, emit?: Emit) {
@@ -6846,7 +6884,6 @@ export class Engine {
         emit,
         req.branching,
         req.meshing,
-        !!req.auto,
       );
       let escalated = false;
       if (answer.escalate !== undefined) {
@@ -6877,7 +6914,6 @@ export class Engine {
           emit,
           req.branching,
           req.meshing,
-          !!req.auto,
         );
         answer.totalCost += quick.totalCost;
         answer.totalTokens += quick.totalTokens;
@@ -6933,7 +6969,6 @@ export class Engine {
           emit,
           req.branching,
           req.meshing,
-          !!req.auto,
         );
         answer.totalCost += prior.totalCost;
         answer.totalTokens += prior.totalTokens;
@@ -6967,11 +7002,12 @@ export class Engine {
       // Only with someone at the keyboard: these go through the same consent
       // gates as any command, and an unattended loop cannot answer one.
       const canCheck =
-        this.settings.get().execution && this.executor.available() && !req.auto;
+        this.settings.get().execution && this.executor.available();
       if (req.highStakes && !answer.refused) {
         // Prefer a reviewer on a different vendor: a model reviewing its own
         // answer agrees with itself far too readily.
-        const verifier = this.pickVerifier(s, provider);
+        const freePool = req.route === "pool" && !s.private;
+        const verifier = freePool ? null : this.pickVerifier(s, provider);
         emit?.({
           sessionId: s.id,
           type: "stage",
@@ -7012,8 +7048,8 @@ export class Engine {
                 purpose: "review",
               }
             : {
-                provider: "claude",
-                tier: "deep",
+                provider: freePool ? "pool" : "claude",
+                tier: freePool ? tier : "deep",
                 // Checks are offered only for a turn that ran something: with
                 // no commands there is no evidence to hold the answer to, and
                 // the reviewer would be inventing work for the machine.
@@ -7080,7 +7116,6 @@ export class Engine {
                 { command: c.command, timeoutMs: 60000 },
                 !!answer.sources?.length,
                 emit,
-                !!req.auto,
               );
               if (!("exitCode" in ran.result)) {
                 checksRun.push({ ...c, exitCode: null });
@@ -7107,14 +7142,14 @@ export class Engine {
             sessionId: s.id,
             type: "stage",
             stage: "Revising after review",
-            provider: "claude",
+            provider: freePool ? "pool" : "claude",
           });
           const revised = await this.answer(
             s,
-            "claude",
-            // Revised on the orchestrator either way: where it was written
-            // when that was the deep tier, escalated to it otherwise.
-            "deep",
+            freePool ? "pool" : "claude",
+            // Preserve an explicit free-pool choice; other revisions use the
+            // orchestrator, whether or not the first answer escalated.
+            freePool ? tier : "deep",
             system,
             [
               ...messages,
