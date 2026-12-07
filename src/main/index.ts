@@ -256,7 +256,9 @@ app.whenReady().then(() => {
                       ? "Add it"
                       : request.kind === "skill-graph-curate"
                         ? "Write it"
-                        : "Spend it";
+                        : request.kind === "show-page"
+                          ? "Open it"
+                          : "Spend it";
       // A command on the user's files, a command after a web page, and a web
       // request under private memory each get a third answer: do this one and
       // stop asking for the conversation. The spend and improver prompts do
@@ -266,7 +268,9 @@ app.whenReady().then(() => {
           ? ["Run and don't ask again this conversation"]
           : request.kind === "web-private"
             ? ["Send and don't ask again this conversation"]
-            : [];
+            : request.kind === "show-page"
+              ? ["Open and don't ask again this conversation"]
+              : [];
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
         title: request.title,
@@ -548,6 +552,50 @@ app.whenReady().then(() => {
   // a document, not part of the app. Links out of it open in the user's
   // browser rather than navigating the window, which is what the page's
   // author intended (every link is a repository or a reference site).
+  // A page a conversation is serving from this machine (a choice deck, a
+  // preview), in a window with no bridge and no Node, like the skill graph's.
+  // It stays on the address it was opened at: anything else it links to
+  // opens in the user's browser. One window per address.
+  const pageWins = new Map<string, BrowserWindow>();
+  if (!headless)
+    engine.showPage = async ({ url, title }) => {
+      const open = pageWins.get(url);
+      if (open && !open.isDestroyed()) {
+        open.webContents.reload();
+        open.show();
+        open.focus();
+        return;
+      }
+      const origin = new URL(url).origin;
+      const page = new BrowserWindow({
+        width: 1180,
+        height: 820,
+        title,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          webSecurity: true,
+        },
+      });
+      const external = (to: string) =>
+        /^https?:\/\//.test(to) && void shell.openExternal(to);
+      page.webContents.setWindowOpenHandler(({ url: to }) => {
+        external(to);
+        return { action: "deny" };
+      });
+      page.webContents.on("will-navigate", (e, to) => {
+        if (to.startsWith(origin + "/") || to === origin) return;
+        e.preventDefault();
+        external(to);
+      });
+      page.on("page-title-updated", (e) => e.preventDefault());
+      page.on("closed", () => pageWins.delete(url));
+      pageWins.set(url, page);
+      await page.loadURL(url);
+      page.show();
+      page.focus();
+    };
   handler("openSkillGraph", z.undefined(), () => {
     const why = engine.skillGraph.whyNot();
     if (why) return { opened: false, reason: why };
@@ -945,7 +993,13 @@ app.on("window-all-closed", () => {
   quitting = true;
   app.quit();
 });
+// A server a conversation started does not outlive the app. `will-quit` is
+// skipped by `app.exit()` (a restart into a new build, a failed quit), so the
+// process's own exit is hooked as well; killing is synchronous, which is all
+// an exit handler may do. A SIGKILL of the app still leaves one behind.
+process.on("exit", () => engine?.executor.stopBackground());
 app.on("will-quit", () => {
+  engine?.executor.stopBackground();
   // A normal quit during an improvement's trial is not a crash.
   improver?.cleanExit();
   store?.close();

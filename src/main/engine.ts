@@ -665,7 +665,7 @@ export function settingGap(title: string, execution: boolean): string | null {
 const RUN_ISOLATED =
   "Run a shell command in a disposable sandbox and get back its real exit code, stdout and stderr. The sandbox has no network, cannot read or write anything outside its own workspace, and carries none of your credentials; it starts empty each time, so write the files you need with `files` and run them.";
 const RUN_WORKSPACE =
-  "Run a shell command in the user's working directory and get back its real exit code, stdout and stderr. You can read and write their files here, so behave accordingly: look before you change anything, prefer the narrowest command that answers the question, and never run something destructive to find out what it does. Keys, browser data, messages and shell startup files are blocked by the sandbox, but everything else in their home directory is reachable and real. The PATH is the user's own, so the tools their terminal can find, you can find. Each command is put to the user with its purpose, unless they chose to stop being asked for this conversation; a command that follows a web page is put to them separately, with the same choice. /tmp is not writable from here: keep temporary files in the working directory, or pass them with `files`. Commands cannot read stdin, so an interactive login or prompt will not complete here: say so and let the user run it.";
+  "Run a shell command in the user's working directory and get back its real exit code, stdout and stderr. You can read and write their files here, so behave accordingly: look before you change anything, prefer the narrowest command that answers the question, and never run something destructive to find out what it does. Keys, browser data, messages and shell startup files are blocked by the sandbox, but everything else in their home directory is reachable and real. The PATH is the user's own, so the tools their terminal can find, you can find. Each command is put to the user with its purpose, unless they chose to stop being asked for this conversation; a command that follows a web page is put to them separately, with the same choice. /tmp is not writable from here: keep temporary files in the working directory. `files` are written to a throwaway folder (`$TMPDIR`) that is deleted when the command ends, not to the working directory, so create a file the user should keep with the command itself (a heredoc or `cp \"$TMPDIR/name\" <path>`). Commands cannot read stdin, so an interactive login or prompt will not complete here: say so and let the user run it.";
 const RUN_FULL =
   "Run a shell command from the user's chosen working directory and get back its real exit code, stdout and stderr. Full-disk scope can read and write paths the app and macOS allow. Credentials, browser data, Mail, Messages and shell startup persistence files remain blocked; macOS privacy controls may still deny protected locations. Look before changing files, and never run destructive commands to find out what they do. Each command is put to the user with its purpose unless they chose to stop being asked for this conversation. A command that follows a web page is put to them separately. Commands cannot read stdin, so interactive logins and prompts will not complete here.";
 const RUN_NETWORK = " The network is available.";
@@ -714,6 +714,11 @@ export const RUN: ToolDefinition = {
       timeoutMs: {
         type: "integer",
         description: "Wall-clock limit, default 60000.",
+      },
+      background: {
+        type: "boolean",
+        description:
+          "Start a process that is meant to keep running, such as a local server, and return once it has started instead of waiting for it to exit. Without this a server is killed when the command times out. It keeps running after the turn; see the `process` tool. Not available in the isolated sandbox.",
       },
     },
     required: ["command", "purpose"],
@@ -885,6 +890,46 @@ export const NOTIFY: ToolDefinition = {
   },
 };
 export const NOTIFY_PER_TURN = 3;
+export const PROCESS: ToolDefinition = {
+  name: "process",
+  description:
+    "See or stop the background processes this conversation started with `run` and `background: true`. `list` gives each one's id, command and whether it is still running; `logs` gives the last of its output; `stop` ends it. A background process also ends when the app quits or after four hours. Stop a server once what it was for is done.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["list", "logs", "stop"] },
+      id: {
+        type: "string",
+        description: "The id `run` returned. Needed for logs and stop.",
+      },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+export const SHOW_PAGE: ToolDefinition = {
+  name: "show_page",
+  description:
+    "Open a page served from this computer (http://localhost:<port>/... or http://127.0.0.1:<port>/...) in a window of its own for the user to look at and use, such as a choice deck or a preview of a site being built. Start the server first with `run` and `background: true`, and check it answers before showing it. You cannot see the window or what the user does in it: if the page records their choices in a file, read the file once they say they are done, or wait for it with a `run` command that polls with a long `timeoutMs`. The user is asked before the first window in a conversation. It opens nothing on the public web.",
+  input_schema: {
+    type: "object",
+    properties: {
+      url: {
+        type: "string",
+        description: "The local address, with its port.",
+      },
+      title: {
+        type: "string",
+        description: "The window's title: the plain name of what it shows.",
+      },
+    },
+    required: ["url", "title"],
+    additionalProperties: false,
+  },
+};
+/** The only addresses `show_page` opens: this machine, on an explicit port. */
+export const LOCAL_PAGE =
+  /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}(\/[^\s]*)?$/;
 export const STEP_BACK = "Proceed on that basis. Tools are available again.";
 /** What a scoring tool needs from the turn it runs in. */
 interface ClimbTurn {
@@ -2172,6 +2217,12 @@ export class Engine {
    * The engine says what happened; where it goes is the user's setting.
    */
   onNotify?: (event: NotifyEvent) => void;
+  /**
+   * Opens a local page in a window of its own. Set by the app; absent with no
+   * window (headless, tests), where `show_page` is then not offered.
+   */
+  showPage?: (page: { url: string; title: string }) => Promise<void> | void;
+  private pageTrusted = new Set<string>();
   /** One line of a reply, for a notification. */
   private static firstLine(text: string) {
     return (
@@ -2746,6 +2797,13 @@ export class Engine {
               : []),
             ...(canClimb ? [OBJECTIVE, ATTEMPT, EVAL_AUDIT] : []),
             ...(this.onNotify ? [NOTIFY] : []),
+            // A server and a window for it: only where commands run on the
+            // user's files, since the isolated sandbox cannot serve anything.
+            ...(set.execution &&
+            this.executor.available() &&
+            set.executionScope !== "isolated"
+              ? [PROCESS, ...(this.showPage ? [SHOW_PAGE] : [])]
+              : []),
             // Offered whenever the session allows them, so the tool list --
             // part of the cached prefix -- does not change from turn to turn.
             // A turn that is handling private memory asks the user at
@@ -3165,6 +3223,22 @@ export class Engine {
             return {
               id: tc.id,
               content: await this.compress(s, "run", ran.result),
+              error: false,
+            };
+          }
+          if (tc.name === PROCESS.name) {
+            return {
+              id: tc.id,
+              content: JSON.stringify(this.processTool(s, tc.input)),
+              error: false,
+            };
+          }
+          if (tc.name === SHOW_PAGE.name) {
+            return {
+              id: tc.id,
+              content: JSON.stringify(
+                await this.showPageTool(s, tc.input, emit),
+              ),
               error: false,
             };
           }
@@ -5507,11 +5581,20 @@ export class Engine {
         purpose: z.string().trim().max(400).optional(),
         files: z.record(z.string().max(2000000)).optional(),
         timeoutMs: z.number().int().min(1000).max(600000).optional(),
+        background: z.boolean().optional(),
       })
       .strict()
       .parse(input);
     const set = this.settings.get();
     const scope = set.executionScope;
+    if (a.background && scope === "isolated")
+      return {
+        result: {
+          refused: true,
+          reason:
+            "A background process is not available in the isolated sandbox: it has no network to serve on and its folder is thrown away. The user can switch the scope in Settings, under Terminal.",
+        },
+      };
     // Blank means home, even in full scope; the model never chooses this path.
     const workspace = set.workspaceDir.trim() || homedir();
     const network = scope !== "isolated" && set.commandNetwork;
@@ -5535,7 +5618,7 @@ export class Engine {
       const allowed = await this.approve({
         kind: "run-command",
         title: "Run this command in your terminal?",
-        detail: `Purpose: ${purpose}\n\nCommand, in ${workspace}:\n\n${a.command.slice(0, 1500)}\n\n${reach}\n\n"Run and don't ask again" runs this and every further command in this conversation without asking, except one that follows a web page, which asks once more and offers the same choice.`,
+        detail: `Purpose: ${purpose}\n\nCommand, in ${workspace}:\n\n${a.command.slice(0, 1500)}\n\n${reach}${a.background ? "\n\nThis one is started in the background: it keeps running after the reply, until it is stopped, Asgard quits, or four hours pass." : ""}\n\n"Run and don't ask again" runs this and every further command in this conversation without asking, except one that follows a web page, which asks once more and offers the same choice.`,
         ifDeclined:
           "The command does not run. The turn continues and is told you declined, so it can try another way.",
       });
@@ -5580,6 +5663,38 @@ export class Engine {
       type: "tool",
       name: "run: " + a.command.slice(0, 60),
     });
+    if (a.background) {
+      const { background: _background, timeoutMs: _timeout, ...spec } = a;
+      const started = await this.executor.start({
+        ...spec,
+        owner: s.id,
+        scope,
+        network,
+        path: set.commandPath,
+        cwd: workspace,
+      });
+      // One that died at once is an ordinary failed command, exit code and
+      // all, so the turn reads its error instead of believing it is up.
+      if (!started.running)
+        return {
+          result: {
+            exitCode: started.exitCode,
+            stdout: started.output.slice(-20000),
+            stderr: "",
+            durationMs: 0,
+            note: "It exited straight away, so nothing is running. Read the output before trying again.",
+          },
+        };
+      return {
+        result: {
+          background: true,
+          id: started.id,
+          pid: started.pid,
+          output: started.output.slice(-4000),
+          note: `Started and still running as ${started.id}. That it is running is not proof it works: check it with a command (for a server, curl its address) before relying on it. It keeps running after this reply; stop it with the process tool when it is no longer needed.`,
+        },
+      };
+    }
     const result: RunResult = await this.executor.run({
       ...a,
       scope,
@@ -5612,6 +5727,72 @@ export class Engine {
             ? "Exit 0. This is a real result, not an opinion -- cite it."
             : "Non-zero exit. Read stderr before changing anything.",
       },
+    };
+  }
+  /** List, read or stop the background processes this conversation started. */
+  processTool(s: Session, input: unknown) {
+    const a = z
+      .object({
+        action: z.enum(["list", "logs", "stop"]),
+        id: z.string().trim().max(40).optional(),
+      })
+      .strict()
+      .parse(input);
+    const mine = this.executor.processes(s.id);
+    if (a.action === "list") return { processes: mine };
+    const found = mine.find((p) => p.id === a.id);
+    if (!found)
+      throw new Error(
+        "No background process with that id was started in this conversation. Use list to see them.",
+      );
+    if (a.action === "logs")
+      return {
+        ...found,
+        output: (this.executor.logs(found.id) ?? "").slice(-20000),
+      };
+    this.executor.stop(found.id);
+    return { stopped: found.id };
+  }
+  /**
+   * Open a page served from this machine in its own window. The address is
+   * held to loopback with an explicit port, the user is asked before the first
+   * window in a conversation, and nothing about the window comes back: the
+   * model is told it cannot see it.
+   */
+  async showPageTool(s: Session, input: unknown, emit?: Emit) {
+    if (!this.showPage)
+      throw new Error("There is no window to open a page in.");
+    const a = z
+      .object({
+        url: z.string().trim().max(500),
+        title: z.string().trim().min(1).max(80),
+      })
+      .strict()
+      .parse(input);
+    if (!LOCAL_PAGE.test(a.url))
+      throw new Error(
+        "show_page opens only a page served from this computer: http://localhost:<port>/... or http://127.0.0.1:<port>/...",
+      );
+    if (!this.pageTrusted.has(s.id)) {
+      const allowed = await this.approve({
+        kind: "show-page",
+        title: "Open this local page in a window?",
+        detail: `${a.title}\n\n${a.url}\n\nThe page is served by a program on this computer, usually one this conversation started. It opens in its own window with no access to Asgard, your memory or your files; what you click in it goes to that program.\n\n"Open and don't ask again" opens this and every further local page in this conversation without asking.`,
+        ifDeclined:
+          "No window opens. The turn continues and is told you declined.",
+      });
+      if (!allowed)
+        return {
+          refused: true,
+          reason: "You declined, so no window was opened.",
+        };
+      if (allowed === "always") this.pageTrusted.add(s.id);
+    }
+    emit?.({ sessionId: s.id, type: "tool", name: "show page: " + a.title });
+    await this.showPage(a);
+    return {
+      shown: true,
+      note: "The window is open on the user's screen. You cannot see it or what they do in it. Say what it is for and what to do in it, then read whatever file the page writes once they say they are done.",
     };
   }
   /**

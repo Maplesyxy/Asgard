@@ -936,7 +936,9 @@ export interface ConsentRequest {
     // a verdict that makes an entry recommendable. The user asked to be asked
     // every time.
     | "skill-graph-add"
-    | "skill-graph-curate";
+    | "skill-graph-curate"
+    // A page served from this machine, opened in a window of its own.
+    | "show-page";
   /** What is being asked for, in a few words. */
   title: string;
   /** How it will go about it, concretely. */

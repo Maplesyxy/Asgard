@@ -1,4 +1,5 @@
 import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdtempSync,
@@ -33,6 +34,22 @@ export const LIMITS = {
   maxFiles: 40,
   maxFileBytes: 2 * 1024 * 1024,
 };
+/** What bounds a process started with `Executor.start`. */
+export const BACKGROUND = {
+  max: 4,
+  lifetimeMs: 4 * 3600_000,
+  outputBytes: 64 * 1024,
+};
+export interface BackgroundProcess {
+  id: string;
+  /** The chat that started it. */
+  owner: string;
+  pid: number;
+  command: string;
+  startedAt: string;
+  running: boolean;
+  exitCode: number | null;
+}
 export interface RunSpec {
   command: string;
   signal?: AbortSignal;
@@ -295,8 +312,13 @@ export class Executor {
       mkdtempSync(join(realpathSync(tmpdir()), "asgard-run-")),
     );
   }
-  async run(spec: RunSpec, workspace = this.workspace()): Promise<RunResult> {
-    const started = Date.now();
+  /**
+   * Spawn one command under the profile for its scope. `run` and `start`
+   * both come through here, so a background process is held to exactly the
+   * rules a foreground one is: the same working-directory check, the same
+   * profile, the same scrubbed environment.
+   */
+  private launch(spec: RunSpec, workspace: string) {
     const scope = spec.scope ?? "isolated";
     // Resolved here rather than trusted from the caller. Home scope is checked
     // against home; full scope relies on the explicit Settings grant.
@@ -314,21 +336,6 @@ export class Executor {
           `The working directory must be inside ${this.home}; ${cwd} is not.`,
         );
     }
-    const base: Omit<RunResult, "exitCode" | "stdout" | "stderr"> = {
-      timedOut: false,
-      truncated: false,
-      durationMs: 0,
-      workspace,
-      backend: "sandbox-exec",
-    };
-    if (!this.available())
-      return {
-        ...base,
-        backend: "none",
-        exitCode: null,
-        stdout: "",
-        stderr: "Sandboxed execution is only available on macOS in this build.",
-      };
     for (const [name, content] of Object.entries(spec.files ?? {}).slice(
       0,
       this.limits.maxFiles,
@@ -353,32 +360,51 @@ export class Executor {
         scope !== "isolated" && !!spec.network,
       ),
     );
+    return spawn(
+      "/usr/bin/sandbox-exec",
+      ["-f", profilePath, "/bin/sh", "-c", spec.command],
+      {
+        cwd,
+        detached: true,
+        // Scrubbed deliberately: the parent process holds provider API keys
+        // in its environment and none of them belong in a sandbox. HOME is
+        // the real one under home scope, because tools that cannot find
+        // their own configuration behave nothing like they do in a terminal
+        // -- but TMPDIR stays in the throwaway workspace either way.
+        env: {
+          PATH: this.searchPath(spec.path),
+          HOME: scope === "isolated" ? workspace : this.home,
+          TMPDIR: workspace,
+          LANG: "en_US.UTF-8",
+          TERM: "dumb",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  }
+  async run(spec: RunSpec, workspace = this.workspace()): Promise<RunResult> {
+    const started = Date.now();
+    const base: Omit<RunResult, "exitCode" | "stdout" | "stderr"> = {
+      timedOut: false,
+      truncated: false,
+      durationMs: 0,
+      workspace,
+      backend: "sandbox-exec",
+    };
+    if (!this.available())
+      return {
+        ...base,
+        backend: "none",
+        exitCode: null,
+        stdout: "",
+        stderr: "Sandboxed execution is only available on macOS in this build.",
+      };
     const timeout = Math.min(
       this.limits.maxTimeoutMs,
       Math.max(1000, spec.timeoutMs ?? this.limits.timeoutMs),
     );
     return await new Promise<RunResult>((done) => {
-      const child = spawn(
-        "/usr/bin/sandbox-exec",
-        ["-f", profilePath, "/bin/sh", "-c", spec.command],
-        {
-          cwd,
-          detached: true,
-          // Scrubbed deliberately: the parent process holds provider API keys
-          // in its environment and none of them belong in a sandbox. HOME is
-          // the real one under home scope, because tools that cannot find
-          // their own configuration behave nothing like they do in a terminal
-          // -- but TMPDIR stays in the throwaway workspace either way.
-          env: {
-            PATH: this.searchPath(spec.path),
-            HOME: scope === "isolated" ? workspace : this.home,
-            TMPDIR: workspace,
-            LANG: "en_US.UTF-8",
-            TERM: "dumb",
-          },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
+      const child = this.launch(spec, workspace);
       this.live.add(child);
       let stdout = "",
         stderr = "",
@@ -432,6 +458,115 @@ export class Executor {
       });
       child.on("close", finish);
     });
+  }
+  private background = new Map<
+    string,
+    {
+      child: ChildProcess;
+      info: BackgroundProcess;
+      output: string;
+      workspace: string;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  /**
+   * Start a command that is meant to keep running -- a local server -- and
+   * come back once it has had `settleMs` to fail. `run` waits for exit and
+   * kills at its timeout, so a server started there died with the command
+   * that started it. A background process is not tied to a turn: it ends
+   * when it is stopped, when the app quits, or at `BACKGROUND.lifetimeMs`.
+   * The count is capped, and only the tail of its output is kept.
+   */
+  async start(
+    spec: RunSpec & { owner: string },
+    settleMs = 2500,
+  ): Promise<BackgroundProcess & { output: string }> {
+    if (!this.available())
+      throw new Error(
+        "Sandboxed execution is only available on macOS in this build.",
+      );
+    if ((spec.scope ?? "isolated") === "isolated")
+      throw new Error(
+        "A background process needs the home or full-disk scope: the isolated sandbox has no network to serve on and its folder is thrown away.",
+      );
+    const running = [...this.background.values()].filter((b) => b.info.running);
+    if (running.length >= BACKGROUND.max)
+      throw new Error(
+        `${BACKGROUND.max} background processes are already running. Stop one first.`,
+      );
+    const workspace = this.workspace();
+    const child = this.launch(spec, workspace);
+    const id = "bg-" + randomUUID().slice(0, 8);
+    const entry = {
+      child,
+      output: "",
+      workspace,
+      info: {
+        id,
+        owner: spec.owner,
+        pid: child.pid ?? 0,
+        command: spec.command.slice(0, 400),
+        startedAt: new Date().toISOString(),
+        running: true,
+        exitCode: null as number | null,
+      },
+      timer: setTimeout(() => this.stop(id), BACKGROUND.lifetimeMs),
+    };
+    entry.timer.unref?.();
+    this.background.set(id, entry);
+    const collect = (chunk: Buffer) => {
+      entry.output = (entry.output + chunk.toString("utf8")).slice(
+        -BACKGROUND.outputBytes,
+      );
+    };
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+    const exited = new Promise<void>((done) => {
+      const finish = (code: number | null) => {
+        entry.info.running = false;
+        entry.info.exitCode = code;
+        clearTimeout(entry.timer);
+        this.discard(workspace);
+        done();
+      };
+      child.on("error", (e) => {
+        entry.output += String(e);
+        finish(null);
+      });
+      child.on("close", finish);
+    });
+    await Promise.race([exited, new Promise((r) => setTimeout(r, settleMs))]);
+    return { ...entry.info, output: entry.output };
+  }
+  /** Background processes, newest last. `owner` narrows it to one chat's. */
+  processes(owner?: string): BackgroundProcess[] {
+    return [...this.background.values()]
+      .filter((b) => !owner || b.info.owner === owner)
+      .map((b) => ({ ...b.info }));
+  }
+  /** The kept tail of a background process's output, or null if unknown. */
+  logs(id: string) {
+    return this.background.get(id)?.output ?? null;
+  }
+  /** Kill a background process and its children. False if it is not known. */
+  stop(id: string) {
+    const b = this.background.get(id);
+    if (!b) return false;
+    if (b.info.running)
+      try {
+        process.kill(-b.child.pid!, "SIGKILL");
+      } catch {
+        try {
+          b.child.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    return true;
+  }
+  /** Quitting the app ends every background process it started. */
+  stopBackground() {
+    for (const id of this.background.keys()) this.stop(id);
   }
   /** Where a Node runtime outside the home directory lives, if one does. */
   node(): string | null {

@@ -2,8 +2,8 @@
 description: Sandbox scopes, per-command consent, the web under private memory, page fetch, search, Browserbase
 covers: [src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browserbase.ts, src/main/engine.ts]
 tests: yes; sandbox tests run real commands
-live: 2026-12-02 observations predate the 2026-12-04 scope changes; current behavior not verified live
-reviewed: 2026-12-04
+live: 2026-12-02 observations predate the 2026-12-04 scope changes; current scope behavior not verified live; background process and page window exercised 2026-12-06 in the built app on a scratch profile (one free-pool turn: server started, curl 200, window opened on it with no bridge), window not seen by a person
+reviewed: 2026-12-06
 ---
 # Execution and the web
 
@@ -20,6 +20,10 @@ Code: src/main/executor.ts, src/main/web.ts, src/main/search.ts, src/main/browse
 - A command in an auto-loop asks like any other. Test: "a command in an auto-loop is put to the user like any other, and a no is honoured".
 - The full-disk scope reaches folders outside home, and still cannot read keys, write a startup file, or use the network when that is off. Tests: "the full-disk scope works in a folder outside home, which the home scope refuses", "the full-disk scope still cannot read keys or write a startup file", "the full-disk scope has no network unless the setting allows it".
 - Stopping a chat kills the command it was running, and only that chat's. Test: "stopping a chat kills the command it was running".
+- A background process is started only by `run` with `background: true`, under the same consent and the same sandbox profile as any command, never in the isolated scope, at most four at once; it ends when stopped, when the app quits, or after four hours. Tests: "a background server outlives the command that started it, answers from outside the sandbox, and is gone when stopped", "the isolated sandbox starts no background process, and the count is capped", "run with background asks like any command, says it keeps running, and returns an id the process tool lists, reads and stops for that chat only".
+- A background process that exits at once is reported as a failed command, not as running. Tests: "a background process that dies at once is reported as exited, with its output and exit code", "a background command that fails at once comes back as a failed command, and a declined one never starts".
+- `show_page` opens only `http://localhost:<port>` or `http://127.0.0.1:<port>`, asks before the first window in a conversation, and tells the model it cannot see the window. Test: "show_page opens only a local address, asks before the first window in a conversation, and a no opens nothing".
+- `process` and `show_page` are offered only where commands run on the user's files, and `show_page` only where there is a window. Test: "the process and show_page tools are offered only where commands run on the user's files, and show_page only where there is a window".
 - A fetch reaches only the public web, on every redirect hop, at the address that was validated. Tests: "fetching refuses anything that is not the public web", "every redirect hop is resolved, checked and pinned on its own", "a name that answers public when checked and private afterwards is never connected to at the private address".
 - The body cap stops the download. Test: "the body cap stops the download instead of measuring it afterwards".
 - Page text is stripped of script and markup before anyone reads it. Test: "page text is stripped of script and markup before anyone reads it".
@@ -78,3 +82,13 @@ Both are off by default and gated separately in Settings. The pairing is the dan
 ## History
 
 - [Dated findings, measurements and what was tried](../exec-plans/completed/2026-12-02-execution-and-web-history.md), moved out of this doc on 2026-12-02.
+
+### Background processes and the page window (2026-12-06)
+
+Twice the user asked Astro for a choice deck (a local page served by `python3 serve.py`) and twice the turn ended with nothing on screen. The transcripts show why. `run` waits for exit and kills the process group at its timeout, so the server died sixty seconds after it started; the one attempt to show the page shelled out to Chrome, whose profile is on the secrets list; and the deck's `cards.js` was passed through `files`, which writes to the throwaway `$TMPDIR` folder rather than the working directory, so the server answered 404.
+
+`Executor.start` is the answer to the first: the same `launch` that `run` uses (one working-directory check, one profile, one scrubbed environment), but the caller gets the process back after a short settle instead of at exit. It is kept in a table by id with the chat that owns it and the tail of its output, capped at `BACKGROUND.max`, and killed by `stop`, by `stopBackground` on quit, or at `BACKGROUND.lifetimeMs`. A process that exits inside the settle window is returned as an ordinary failed command so the turn reads the error. Stopping a chat does not stop its background processes: outliving the turn is what they are for.
+
+`show_page` is the answer to the second. `Engine.showPage` is a hook the app sets (absent headless, so the tool is not offered there); `index.ts` opens a `BrowserWindow` with no preload, no Node and `sandbox: true`, the way the skill graph's page is opened. Navigation is held to the origin it was opened at and anything else goes to the user's browser. The model learns only that the window opened. A page that records choices does so through its own server into a file, which the model reads with `run` like any other file.
+
+The `run` description now says where `files` go.
