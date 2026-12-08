@@ -1505,7 +1505,10 @@ function App() {
           if (activeRef.current !== e.sessionId || screenRef.current !== "chat")
             setFinishedSessions((prev) => ({ ...prev, [e.sessionId]: true }));
           // A turn this window sent is still being saved, and `send` clears
-          // it when that returns. Any other has nothing left to wait for.
+          // it when that returns. Any other has nothing left to wait for, and
+          // one that started by itself (a schedule) is read back from the
+          // store, since nothing here holds its messages.
+          if (!sendingRef.current.has(e.sessionId)) void refresh();
           setLiveBySession((all) => {
             const next = { ...all };
             if (sendingRef.current.has(e.sessionId))

@@ -55,7 +55,7 @@ A finished request notifies once, from `Engine.send`, after an auto-loop has run
 
 Offered only when `Engine.onNotify` is set, which main does when there is a window. Headless has no desktop and nobody the engine should be reaching, so the tool is absent there. It takes one line, is refused after three in a turn, and its result tells the model that delivery is not confirmed, so it does not tell the user something arrived.
 
-It is described as a notification and nothing else: not a scheduler, not a way to reach anyone but the user, not control of the computer. Asgard cannot wake itself, so a reminder for a time when it is closed is still not possible, and the tool description says what it is not.
+It is described as a notification and nothing else: not a scheduler, not a way to reach anyone but the user, not control of the computer. Asgard cannot wake itself, so a reminder for a time when it is closed is still not possible, and the tool description says what it is not. A turn that starts later while the app is open is [scheduled work](scheduled-work.md), a separate tool with its own prompt.
 
 ## History
 

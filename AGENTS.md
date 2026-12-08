@@ -34,7 +34,7 @@ This file is a map. It is short on purpose, because it is loaded into every agen
 
 - `src/shared/types.ts`: schemas and types both processes share. The renderer imports from here and nowhere else.
 - `src/main/engine.ts`: a turn, start to finish. Most behaviour is here.
-- `src/main/`: one module per concern (`providers`, `pool`, `store`, `settings`, `executor`, `web`, `search`, `browserbase`, `attachments`, `skills`, `script`, `context`, `improve`, `headless`, `ipc`, `index`). The layering table in [ARCHITECTURE.md](ARCHITECTURE.md) says what may import what.
+- `src/main/`: one module per concern (`providers`, `pool`, `store`, `settings`, `executor`, `web`, `search`, `browserbase`, `attachments`, `skills`, `script`, `context`, `schedule`, `improve`, `headless`, `ipc`, `index`). The layering table in [ARCHITECTURE.md](ARCHITECTURE.md) says what may import what.
 - `src/renderer/main.tsx`: the whole interface. `src/preload/index.ts`: the bridge.
 - `tests/`, `evals/`, `scripts/`, `outputs/installer/` (generated DMGs).
 

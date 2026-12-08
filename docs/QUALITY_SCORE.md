@@ -43,6 +43,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 | Packaging | **B** | `npm run dist` produced `Asgard-2026.12.1-arm64.dmg` on 2026-12-01; smoke boot passes | Unsigned and not notarized; no check that an installed build is not older than the data it opens beyond the message added 2026-12-01 |
 | Scored work | **B** | ~45 test titles (checkpoints on real git, attempts, the done-gate, protected scorers, held-out measures and the audit end to end with real commands); on 2026-12-02 real turns on both tiers set objectives with protected scorers and held-out measures, attacked their evals, recorded attempts and restored, and were graded on unseen inputs (quick 6/7, deep 3/3 on the ladder tasks) | Measured branches and the step back have never run on a real turn; the audit cannot tell a trick from a cheap honest gain; the done-gate reads a claim by matching words (tracked) |
 | Notifications | **C** | 11 test titles: what is sent, what is masked, the limits, the `notify` tool and the two engine events, with the desktop and the network call stood in | Never sent for real: no notification has been seen on a desktop or a phone from a real turn |
+| Scheduled work | **C** | 10 test titles: cron and due times, the check's verdict, the prompt, a due run, skips with real commands, the approval tied to its folder, the spend ceiling, a busy chat, and a background process ending | Never fired in the built app: the timer in `index.ts` and a check under `sandbox-exec` are untested, and there is no interface for the list |
 <!-- generated:end domains -->
 
 ## Architectural layers
@@ -64,6 +65,7 @@ Assessed 2026-12-01, from reading the code, the tests and the execution plans. T
 <!-- generated:start trend: `npm run docs` writes this table from docs/quality.json. Edit the data, not the table. -->
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | Scheduled work added at C: turns that start by themselves, with a check before any model; tested with scripted transports, never fired for real. |
 | 2026-12-05 | Notifications added at C: desktop, and a phone through an ntfy topic the user sets; tested, never sent for real. |
 | 2026-12-02 | First live runs of scored work. Five domains C to B: Scored work, Measuring, Skills, Reasoning loop, Subagents. The runs found two real faults in old code (a bookkeeping field sent to the provider that failed every long Claude turn; an unreadable review that cost a revision) and one in the new eval tasks (scorers that imported the code under test), all fixed with tests. The eval now comes first: protected scorers, a held-out measure and an attack on the eval, with the method installed as a skill. Browserbase stays C: it needs a key nobody has stored. |
 | 2026-12-02 | Scored work added for hill climbing: objectives and attempts as SQLite rows, shadow-git checkpoints with restore, a rendered record in place of raw attempt rounds, a done-gate on claims of success and a forced step back on a failure that survives three changes. New domain at C: tested, never live. |

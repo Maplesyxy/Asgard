@@ -258,7 +258,9 @@ app.whenReady().then(() => {
                         ? "Write it"
                         : request.kind === "show-page"
                           ? "Open it"
-                          : "Spend it";
+                          : request.kind === "schedule-add"
+                            ? "Schedule it"
+                            : "Spend it";
       // A command on the user's files, a command after a web page, and a web
       // request under private memory each get a third answer: do this one and
       // stop asking for the conversation. The spend and improver prompts do
@@ -389,6 +391,26 @@ app.whenReady().then(() => {
   });
   const improving = improver;
   if (!headless) engine.onNotify = (e) => void notifier.send(e);
+  // Scheduled work: only with a window, because that is where a prompt can
+  // be answered. The timer is the whole of the scheduler; what is due, and
+  // whether its check says there is anything to do, is decided in the engine.
+  if (!headless) {
+    engine.scheduling = true;
+    let ticking = false;
+    const tick = () => {
+      if (ticking || quitting || restartWanted) return;
+      ticking = true;
+      engine
+        .runDue(new Date(), (e) => {
+          if (win && !win.isDestroyed())
+            win.webContents.send("asgard:stream", e);
+        })
+        .catch((e) => console.error("Scheduled work failed:", e?.message))
+        .finally(() => (ticking = false));
+    };
+    setInterval(tick, 30_000).unref();
+    setTimeout(tick, 5_000).unref();
+  }
   engine.onGap = (gap, fresh, autoLoop) => {
     if (fresh) improving.schedule(gap.id, { ignoreDailyLimit: autoLoop });
   };

@@ -143,6 +143,51 @@
           "done": false
         }
       ]
+    },
+    {
+      "file": "active/2026-12-08-scheduled-work.md",
+      "steps": [
+        {
+          "n": 1,
+          "step": "The pure part in `src/main/schedule.ts`: cron, next due time, and the check's verdict.",
+          "done": true,
+          "evidence": "Tests: \"a cron line is read in local time with lists, ranges and steps, and one that cannot be read is refused\", \"a check skips on exit 10 or on unchanged output, a broken check fails open, and a run of skips is ended by its limits\".",
+          "date": "2026-12-08"
+        },
+        {
+          "n": 2,
+          "step": "A `schedules` table and the `schedule` tool (add, list, remove), with adding put to the user as `schedule-add`.",
+          "done": true,
+          "evidence": "Test: \"the schedule tool is offered only where schedules are kept, and nothing is stored until the user has read the task and the check\".",
+          "date": "2026-12-08"
+        },
+        {
+          "n": 3,
+          "step": "`Engine.runDue`: the check, the skip, the turn, a busy or closed conversation, the daily ceiling, and a process that has exited.",
+          "done": true,
+          "evidence": "Tests: the six engine titles in `tests/schedule.test.ts`, among them \"a check approved under one folder does not run under another, or with commands switched off: the schedule stops\". Checks ran as real commands through a stand-in executor.",
+          "date": "2026-12-08"
+        },
+        {
+          "n": 4,
+          "step": "Wire the timer in `index.ts` for the windowed app only, and have the renderer read back a turn it did not send.",
+          "done": true,
+          "evidence": "Type-checked. Not run: the timer has not been seen to tick in the app.",
+          "date": "2026-12-08"
+        },
+        {
+          "n": 5,
+          "step": "Design doc, folder rules, architecture, quality score and debt; typecheck, prettier and the full test run.",
+          "done": true,
+          "evidence": "`npm run docs`; `npx tsc --noEmit` and `npx prettier --check src tests` clean; `npm test` 450 of 450.",
+          "date": "2026-12-08"
+        },
+        {
+          "n": 6,
+          "step": "A real schedule in the installed app: one `after_process` on a real background run, and one repeating schedule whose check skips.",
+          "done": false
+        }
+      ]
     }
   ]
 }

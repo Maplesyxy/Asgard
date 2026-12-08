@@ -3,7 +3,7 @@ description: The one consent seam, the `always` answer, per-call spend holds, da
 covers: [src/main/engine.ts, src/main/index.ts]
 tests: yes
 live: not recorded
-reviewed: 2026-12-01
+reviewed: 2026-12-08
 ---
 # Consent and spend
 
@@ -34,6 +34,10 @@ The kinds, and what each one is for: `run-command` (a command on the user's file
 Spend is checked **before** each provider call, not after the turn: a deep turn fans out to a dozen calls, and an after-the-fact total is a bill rather than a decision. Checking is not enough on its own, because `turnSpend` only moves when a call _returns_ — eight delegates in one `Promise.all` all passed the same stale total. A call reserves a pessimistic hold before dispatch and releases it when the real cost is known, and the trigger is committed plus held. A hold is pessimistic; a trigger is not.
 
 An unpriced provider cannot be metered at all: the three non-Anthropic tables ship as zeros, those calls are billed by the vendor and counted as $0 here, and `Engine.unmeteredProviders()` is what reports it. `spendPerTurn` clears one tranche at a time, so approving does not remove the ceiling -- a long turn is asked again at each further multiple. `spendPerDay` is summed from the call log before a turn starts, so it survives restarts and counts every tier. Zero on either is an explicit choice to stop asking. Estimates are only as good as the price tables in Settings, and the prompt says so.
+
+### A schedule's standing answer
+
+`schedule-add` is the one prompt whose yes covers something that happens later: a turn that starts by itself, and a check command that runs before it without asking each time. The prompt shows the task and the command in full, the answer is tied to the folder, scope and network setting it was given under, and the turn it starts is an ordinary one that asks for everything else as usual. Past the daily ceiling a scheduled turn waits instead of asking. See [scheduled-work](scheduled-work.md).
 
 ## History
 

@@ -113,6 +113,12 @@
       "grade": "C",
       "evidence": "11 test titles: what is sent, what is masked, the limits, the `notify` tool and the two engine events, with the desktop and the network call stood in",
       "holds": "Never sent for real: no notification has been seen on a desktop or a phone from a real turn"
+    },
+    {
+      "name": "Scheduled work",
+      "grade": "C",
+      "evidence": "10 test titles: cron and due times, the check's verdict, the prompt, a due run, skips with real commands, the approval tied to its folder, the spend ceiling, a busy chat, and a background process ending",
+      "holds": "Never fired in the built app: the timer in `index.ts` and a check under `sandbox-exec` are untested, and there is no interface for the list"
     }
   ],
   "layers": [
@@ -160,6 +166,10 @@
     }
   ],
   "trend": [
+    {
+      "date": "2026-12-08",
+      "change": "Scheduled work added at C: turns that start by themselves, with a check before any model; tested with scripted transports, never fired for real."
+    },
     {
       "date": "2026-12-05",
       "change": "Notifications added at C: desktop, and a phone through an ntfy topic the user sets; tested, never sent for real."

@@ -24,3 +24,4 @@ import "./notify.test";
 import "./parallel.test";
 import "./sidebar.test";
 import "./background.test";
+import "./schedule.test";

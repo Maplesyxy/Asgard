@@ -15,6 +15,8 @@ import {
   Objective,
   Path,
   Proposal,
+  Schedule,
+  ScheduleStatus,
   Session,
   SPEC_CHARS,
   TreeNode,
@@ -47,6 +49,7 @@ export class Store {
   CREATE TABLE IF NOT EXISTS gaps(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,session TEXT,kind TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,fingerprint TEXT UNIQUE NOT NULL,count INTEGER NOT NULL DEFAULT 1,status TEXT NOT NULL,branch TEXT,worktree TEXT,summary TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',tests TEXT NOT NULL DEFAULT '',log TEXT NOT NULL DEFAULT '',proposal_id TEXT,run_at TEXT);
   CREATE TABLE IF NOT EXISTS objectives(session TEXT PRIMARY KEY,spec TEXT NOT NULL,command TEXT NOT NULL,direction TEXT NOT NULL,pattern TEXT,timeout_ms INTEGER NOT NULL DEFAULT 300000,reading TEXT,created_at TEXT NOT NULL,protect TEXT NOT NULL DEFAULT '{}',holdout TEXT,audit TEXT);
   CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,session TEXT NOT NULL,n INTEGER NOT NULL,hypothesis TEXT NOT NULL,status TEXT NOT NULL,score REAL,signature TEXT NOT NULL DEFAULT '',why TEXT NOT NULL DEFAULT '',start_tree TEXT NOT NULL DEFAULT '',end_tree TEXT NOT NULL DEFAULT '',diff TEXT NOT NULL DEFAULT '',transcript TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,closed_at TEXT,holdout REAL,UNIQUE(session,n));
+  CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,session TEXT NOT NULL,name TEXT NOT NULL,task TEXT NOT NULL,kind TEXT NOT NULL,spec TEXT NOT NULL,next_due TEXT,check_command TEXT,check_reach TEXT NOT NULL DEFAULT '',skip_unchanged INTEGER NOT NULL DEFAULT 0,force_hours REAL NOT NULL DEFAULT 0,max_skips INTEGER NOT NULL DEFAULT 0,times INTEGER NOT NULL DEFAULT 0,until TEXT,status TEXT NOT NULL,runs INTEGER NOT NULL DEFAULT 0,skips INTEGER NOT NULL DEFAULT 0,last_hash TEXT NOT NULL DEFAULT '',last_run_at TEXT,last_checked_at TEXT,last_note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
   PRAGMA user_version = 2;`);
     this.migrate();
     if (!this.get("/")) {
@@ -438,6 +441,7 @@ export class Store {
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(id);
       this.db.prepare("DELETE FROM objectives WHERE session=?").run(id);
       this.db.prepare("DELETE FROM attempts WHERE session=?").run(id);
+      this.db.prepare("DELETE FROM schedules WHERE session=?").run(id);
       this.db.prepare("DELETE FROM pins WHERE id=?").run(id);
     })();
   }
@@ -750,6 +754,86 @@ export class Store {
       )
       .run(next);
     return next;
+  }
+  // ---- scheduled work ------------------------------------------------------
+  addSchedule(
+    r: Pick<Schedule, "session" | "name" | "task" | "kind" | "spec"> &
+      Partial<
+        Pick<
+          Schedule,
+          | "next_due"
+          | "check_command"
+          | "check_reach"
+          | "skip_unchanged"
+          | "force_hours"
+          | "max_skips"
+          | "times"
+          | "until"
+        >
+      >,
+  ): Schedule {
+    const id = "sch-" + randomUUID().slice(0, 8);
+    this.db
+      .prepare(
+        "INSERT INTO schedules(id,session,name,task,kind,spec,next_due,check_command,check_reach,skip_unchanged,force_hours,max_skips,times,until,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?)",
+      )
+      .run(
+        id,
+        r.session,
+        r.name,
+        r.task,
+        r.kind,
+        r.spec,
+        r.next_due ?? null,
+        r.check_command ?? null,
+        r.check_reach ?? "",
+        r.skip_unchanged ?? 0,
+        r.force_hours ?? 0,
+        r.max_skips ?? 0,
+        r.times ?? 0,
+        r.until ?? null,
+        now(),
+      );
+    return this.schedule(id)!;
+  }
+  schedule(id: string) {
+    return this.db.prepare("SELECT * FROM schedules WHERE id=?").get(id) as
+      Schedule | undefined;
+  }
+  /** Oldest first. `session` narrows it to one conversation's. */
+  schedules(session?: string, status?: ScheduleStatus) {
+    return (
+      this.db
+        .prepare("SELECT * FROM schedules ORDER BY created_at, rowid")
+        .all() as Schedule[]
+    ).filter(
+      (r) =>
+        (!session || r.session === session) && (!status || r.status === status),
+    );
+  }
+  updateSchedule(
+    id: string,
+    patch: Partial<
+      Pick<
+        Schedule,
+        | "next_due"
+        | "status"
+        | "runs"
+        | "skips"
+        | "last_hash"
+        | "last_run_at"
+        | "last_checked_at"
+        | "last_note"
+      >
+    >,
+  ) {
+    const keys = Object.keys(patch) as (keyof typeof patch)[];
+    if (!keys.length) return;
+    this.db
+      .prepare(
+        `UPDATE schedules SET ${keys.map((k) => k + "=?").join(",")} WHERE id=?`,
+      )
+      .run(...keys.map((k) => patch[k] ?? null), id);
   }
   propose(action: string, payload: unknown) {
     const id = randomUUID();

@@ -51,6 +51,7 @@ Steps still open, across the active plans tracked this way:
 | [2026-12-04-parallel-turns-access](exec-plans/active/2026-12-04-parallel-turns-access.md) | 8 | Exercise in the installed app: two chats at once, an auto-loop past four turns, a command under full-disk scope, a free-pool auto-loop with no spend prompt. |
 | [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 8 | One real objective in the installed app (a competition bot or a Kaggle folder), with a restore. |
 | [2026-12-02-hill-climbing](exec-plans/active/2026-12-02-hill-climbing.md) | 12 | A live task that makes the step back fire, and one that uses measured branches. |
+| [2026-12-08-scheduled-work](exec-plans/active/2026-12-08-scheduled-work.md) | 6 | A real schedule in the installed app: one `after_process` on a real background run, and one repeating schedule whose check skips. |
 <!-- generated:end open-steps -->
 
 Rules that keep them useful:

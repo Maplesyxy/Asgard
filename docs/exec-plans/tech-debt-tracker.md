@@ -51,6 +51,7 @@ The rows are data in [tech-debt.json](tech-debt.json); the two tables below are 
 | 43 | 2026-12-05 | Execution and the web | The full-disk scope is tested against the sandbox with real commands but has not carried a real turn, and macOS privacy prompts (Documents, Desktop, external volumes) were not observed. | One turn under full scope in a folder outside home in the installed app |
 | 44 | 2026-12-06 | Execution and the web | Background processes and the show_page window were exercised once in the built app on a scratch profile (2026-12-06, free-pool turn, a static test page), but not with the real swipe deck in the installed app, and nobody has seen the window. A background process is not stopped if the app is killed rather than quit. | One turn in the installed app that serves the swipe deck in the background, opens it with show_page, and reads the picks file afterwards |
 | 45 | 2026-12-06 | Reasoning loop | A turn that ends in an error or is stopped leaves the user's message in the transcript with no reply and no note of why (seen in the 2 and 4 December swipe-deck chats), so asking for a progress update is the only way to find out it died. | A stopped or failed turn writes a short assistant note saying what ended it, with a test |
+| 46 | 2026-12-08 | Scheduled work | Schedules can be listed and stopped only by asking Astro; nothing in the interface shows what is scheduled, when it last ran or why it was skipped | A list in the interface with a stop control, chosen on a swipe deck |
 <!-- generated:end open -->
 
 ## Closed

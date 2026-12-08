@@ -938,7 +938,10 @@ export interface ConsentRequest {
     | "skill-graph-add"
     | "skill-graph-curate"
     // A page served from this machine, opened in a window of its own.
-    | "show-page";
+    | "show-page"
+    // A turn that will start by itself later, and the check command that
+    // runs before it without asking each time. Both are shown in full.
+    | "schedule-add";
   /** What is being asked for, in a few words. */
   title: string;
   /** How it will go about it, concretely. */
@@ -1136,4 +1139,42 @@ export interface Attempt {
   transcript: string;
   created_at: string;
   closed_at: string | null;
+}
+// ---- scheduled work -------------------------------------------------------
+// A turn that starts by itself in the conversation that asked for it. Rows of
+// strict fields: the model writes `name`, `task` and `check`, the user reads
+// all three before anything is stored, and the harness writes the rest.
+export type ScheduleStatus = "active" | "done" | "stopped";
+export interface Schedule {
+  id: string;
+  session: string;
+  name: string;
+  /** What the turn is asked to do, verbatim. */
+  task: string;
+  /** `at` (once), `every` (minutes), `cron` (five fields) or `process`. */
+  kind: "at" | "every" | "cron" | "process";
+  /** An ISO time, a number of minutes, a cron line or a process id. */
+  spec: string;
+  /** When it next comes due by the clock; null when it does not. */
+  next_due: string | null;
+  /** A command run before any model, or null. Exit 10 skips the run. */
+  check_command: string | null;
+  /** Folder, scope and network the check was approved under. */
+  check_reach: string;
+  skip_unchanged: number;
+  force_hours: number;
+  max_skips: number;
+  /** Runs allowed in all (0: no limit), and the last day it may run. */
+  times: number;
+  until: string | null;
+  status: ScheduleStatus;
+  runs: number;
+  /** Skips in a row since the last run that woke a model. */
+  skips: number;
+  last_hash: string;
+  last_run_at: string | null;
+  last_checked_at: string | null;
+  /** What happened last time, in one line written by the harness. */
+  last_note: string;
+  created_at: string;
 }

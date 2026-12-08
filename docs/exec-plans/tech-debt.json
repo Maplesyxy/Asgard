@@ -279,6 +279,13 @@
       "domain": "Reasoning loop",
       "debt": "A turn that ends in an error or is stopped leaves the user's message in the transcript with no reply and no note of why (seen in the 2 and 4 December swipe-deck chats), so asking for a progress update is the only way to find out it died.",
       "settle": "A stopped or failed turn writes a short assistant note saying what ended it, with a test"
+    },
+    {
+      "n": 46,
+      "since": "2026-12-08",
+      "domain": "Scheduled work",
+      "debt": "Schedules can be listed and stopped only by asking Astro; nothing in the interface shows what is scheduled, when it last ran or why it was skipped",
+      "settle": "A list in the interface with a stop control, chosen on a swipe deck"
     }
   ],
   "closed": [

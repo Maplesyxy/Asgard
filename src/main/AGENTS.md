@@ -15,7 +15,7 @@ Read with the root [AGENTS.md](../../AGENTS.md). One line per rule. Each ends wi
 - Anything that spends money, runs code on the user's files or leaves the machine goes through `Engine.approve` with a title, a detail and what happens if declined. Test: "every command on the user's files asks, with the command and its purpose shown; 'always' stops the asking for that conversation; the allowlist never asks".
 - With no window the answer is no. Test: "a headless turn cannot approve anything: a command on the user's files is refused".
 - Spend is checked before each provider call, and approving clears one tranche. Test: "approving clears one more tranche, not the ceiling".
-- A declined command is recorded as not run. Test: "a command after a web fetch needs approval, and a refusal is honoured".
+- A declined command is recorded as not run, and a schedule's check command runs only under the folder, scope and network its prompt showed ([scheduled-work](../../docs/design-docs/scheduled-work.md)). Tests: "a command after a web fetch needs approval, and a refusal is honoured", "a check approved under one folder does not run under another, or with commands switched off: the schedule stops".
 
 ## Execution and the web ([execution-and-web](../../docs/design-docs/execution-and-web.md))
 
@@ -54,6 +54,6 @@ Read with the root [AGENTS.md](../../AGENTS.md). One line per rule. Each ends wi
 
 ## Layering ([ARCHITECTURE.md](../../ARCHITECTURE.md))
 
-- `pool.ts`, `context.ts` and `attempts.ts` are pure: no network, no store, no settings. (no test: held by review)
+- `pool.ts`, `context.ts`, `attempts.ts` and `schedule.ts` are pure: no network, no store, no settings. (no test: held by review)
 - `improve.ts` does not import the engine, and the engine cannot call it. (no test: held by review)
 - Every IPC call passes `guarded` before its handler runs. Test: "a call from any other page is refused before its handler runs".
